@@ -1687,7 +1687,29 @@ fn encode_v3_metrics_batch<'a>(
         .map_err(|e| generic_error!("Failed to serialize V3 payload: {}", e))
 }
 
-/// Writes a single metric to the V3 writer.
+/// Interval, in seconds, that the Datadog Agent reports on every series it builds from DogStatsD samples.
+///
+/// The Agent's DogStatsD time sampler and its no-aggregation pipeline both set `Serie.Interval` to the aggregator's
+/// bucket size, which is fixed at 10 seconds (`bucketSize` in `pkg/aggregator`), whatever the metric type.
+const DOGSTATSD_SERIES_INTERVAL_SECS: u64 = 10;
+
+/// Returns the interval, in seconds, to report for a series metric, or `None` when no interval applies.
+///
+/// A rate reports its own interval. Any other series received through DogStatsD reports the Agent's DogStatsD bucket
+/// size, as the Agent does for gauges, counts, sets, and the series derived from histograms and timings. Series from
+/// other sources report no interval.
+pub(super) fn series_interval_secs(metric: &Metric) -> Option<u64> {
+    match metric.values() {
+        MetricValues::Rate(_, interval) => Some(interval.as_secs()),
+        MetricValues::Counter(..) | MetricValues::Gauge(..) | MetricValues::Set(..) => metric
+            .metadata()
+            .origin()
+            .filter(|origin| origin.is_dogstatsd())
+            .map(|_| DOGSTATSD_SERIES_INTERVAL_SECS),
+        MetricValues::Histogram(..) | MetricValues::Distribution(..) => None,
+    }
+}
+
 pub(super) fn sketch_has_emittable_values(sketch: &DDSketch) -> bool {
     !sketch.is_empty() || !sketch.bins().is_empty()
 }
@@ -1777,6 +1799,10 @@ fn write_metric_to_v3(
         }
     }
 
+    if let Some(interval) = series_interval_secs(metric).filter(|_| !is_sketch) {
+        builder.set_interval(interval);
+    }
+
     // Points based on metric type
     match metric.values() {
         MetricValues::Counter(points) | MetricValues::Gauge(points) => {
@@ -1789,7 +1815,6 @@ fn write_metric_to_v3(
             }
         }
         MetricValues::Rate(points, interval) => {
-            builder.set_interval(interval.as_secs());
             for (ts, val) in points {
                 // Scale by interval as done in V2. A zero interval is an unnormalized rate.
                 let scaled = if interval.is_zero() {
@@ -2590,6 +2615,53 @@ mod tests {
 
         assert_eq!(column(NUM_POINTS_FIELD_NUMBER), Some(&[1][..]));
         assert_eq!(column(VALUE_SINT64_FIELD_NUMBER), Some(&[84][..]));
+    }
+
+    /// Returns `metric` with the origin the DogStatsD source gives every metric it receives.
+    fn from_dogstatsd(metric: Metric) -> Metric {
+        let (context, values, metadata) = metric.into_parts();
+        Metric::from_parts(context, values, metadata.with_origin(MetricOrigin::dogstatsd()))
+    }
+
+    #[test]
+    fn series_interval_matches_the_agent_dogstatsd_bucket_size() {
+        // The Agent reports a 10 second interval on every series it builds from DogStatsD samples, whatever its type.
+        // Rates keep their own interval, and series from other sources report none.
+        let cases = [
+            (from_dogstatsd(Metric::gauge("dsd.gauge", 1.0)), Some(10)),
+            (from_dogstatsd(Metric::counter("dsd.count", 1.0)), Some(10)),
+            (from_dogstatsd(Metric::set("dsd.set", "alpha")), Some(10)),
+            (Metric::gauge("other.gauge", 1.0), None),
+            (Metric::rate("other.rate", 1.0, Duration::from_secs(15)), Some(15)),
+            (Metric::rate("other.unnormalized.rate", 1.0, Duration::ZERO), Some(0)),
+            (from_dogstatsd(Metric::distribution("dsd.dist", 1.0)), None),
+        ];
+
+        for (metric, expected) in cases {
+            assert_eq!(series_interval_secs(&metric), expected, "{}", metric.context().name());
+        }
+    }
+
+    #[test]
+    fn v3_encodes_dogstatsd_series_interval() {
+        const INTERVALS_FIELD_NUMBER: u32 = 14;
+
+        let metrics = vec![
+            from_dogstatsd(Metric::gauge("v3.dsd.gauge", 1.0)),
+            from_dogstatsd(Metric::set("v3.dsd.set", "alpha")),
+            Metric::gauge("v3.other.gauge", 1.0),
+            from_dogstatsd(Metric::rate("v3.dsd.rate", 30.0, Duration::from_secs(10))),
+        ];
+        let encoded = encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+        let intervals = encoded
+            .stats
+            .columns
+            .iter()
+            .find(|column| column.field_number == INTERVALS_FIELD_NUMBER)
+            .map(|column| &encoded.payload[column.range.clone()]);
+
+        // Packed varints: 10, 10, 0, 10.
+        assert_eq!(intervals, Some(&[10, 10, 0, 10][..]));
     }
 
     #[tokio::test]
