@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    DogStatsD counts, gauges, and sets are now sent with an interval of 10 seconds, the flush interval
+    of the DogStatsD aggregator, like the Datadog Agent. Previously only rates had an interval.
