@@ -1,0 +1,7 @@
+---
+upgrade:
+  - |
+    Requests to the Datadog intake now identify the sender as the paired Datadog Agent: the ``User-Agent``
+    header is ``datadog-agent/<version>`` and the ``DD-Agent-Version`` header is the Agent version, taken from
+    ``DD_AGENT_VERSION`` at build time, or ``7.87.0-rc.3`` when it isn't set. Protobuf metrics payloads also carry the
+    ``DD-Agent-Payload`` header, like the Datadog Agent.
