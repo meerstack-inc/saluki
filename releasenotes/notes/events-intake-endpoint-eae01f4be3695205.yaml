@@ -1,0 +1,6 @@
+---
+upgrade:
+  - |
+    Events are now sent to the ``/intake/`` endpoint as JSON, grouped by source type name, with the same
+    payload shape as the Datadog Agent. Previously events were sent as protobuf to ``/api/v1/events_batch``.
+    Events without a timestamp get the time at which they arrive.

@@ -263,6 +263,42 @@ fn events_and_service_checks_fall_back_to_host_tag_for_hostname() {
 }
 
 #[test]
+fn events_keep_the_source_type_name_that_the_packet_gives() {
+    let listen_addr = ListenAddress::Unixgram("/tmp/dsd.sock".into());
+    let context = test_component_context();
+    let metrics = build_metrics(&listen_addr, &context, false);
+    let codec = DogStatsDCodec::from_configuration(DogStatsDCodecConfiguration::default());
+    let mut context_resolvers = ContextResolvers::for_tests(true, None);
+    let default_hostname = MetaString::from_static("default-host");
+
+    let mut handle = |frame: &[u8]| {
+        handle_frame(
+            frame,
+            &codec,
+            &mut context_resolvers,
+            &metrics,
+            false,
+            None,
+            EnablePayloadsFilter::default(),
+            &[],
+            &default_hostname,
+        )
+        .expect("frame should parse")
+        .expect("frame should produce an event")
+        .try_into_eventd()
+        .expect("should be an event")
+    };
+
+    // Like the Agent, an event without an `s:` field has no source type name. The events encoder puts it in the
+    // "api" group of the intake payload.
+    assert_eq!(handle(b"_e{5,4}:title|text").source_type_name(), None);
+    assert_eq!(
+        handle(b"_e{5,4}:title|text|s:my-source").source_type_name(),
+        Some("my-source")
+    );
+}
+
+#[test]
 fn no_metrics_when_interner_full_allocations_disallowed() {
     // We're specifically testing here that when we don't allow outside allocations, we should not be able to
     // resolve a context if the interner is full. A no-op interner has the smallest possible size, so that's going
