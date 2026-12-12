@@ -49,6 +49,7 @@ use crate::{
             V3EndpointConfig,
         },
         io::RB_BUFFER_CHUNK_SIZE,
+        middleware::agent_payload_header,
         protocol::{MetricsPayloadInfo, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
         request_builder::{RequestBuilder, RequestBuilderError},
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
@@ -2056,6 +2057,10 @@ async fn create_v3_request(
         .uri(endpoint_uri)
         .header(http::header::CONTENT_TYPE, "application/x-protobuf");
 
+    // Like the Datadog Agent, send the `DD-Agent-Payload` header with protobuf payloads.
+    let (payload_header_name, payload_header_value) = agent_payload_header();
+    builder = builder.header(payload_header_name, payload_header_value);
+
     if let Some(encoding) = content_encoding_for_scheme(compression_scheme) {
         builder = builder.header(http::header::CONTENT_ENCODING, encoding);
     }
@@ -2443,6 +2448,16 @@ mod tests {
         .expect("request should be created");
 
         assert_eq!("/api/intake/metrics/custom/series", request.request.uri());
+    }
+
+    #[tokio::test]
+    async fn create_v3_request_sends_the_agent_payload_header() {
+        let encoded = V3Writer::new().finalize().expect("empty V3 payload should encode");
+        let request = create_v3_request(METRICS_SERIES_V3_PATH, &encoded.payload, CompressionScheme::noop())
+            .await
+            .expect("request should be created");
+
+        assert_eq!("v5.0.217", request.request.headers()["dd-agent-payload"]);
     }
 
     #[tokio::test]
