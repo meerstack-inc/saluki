@@ -101,16 +101,46 @@ pub(crate) fn formatted_app_name(app_details: &saluki_metadata::AppDetails) -> S
     app_details.full_name().replace([' ', '_'], "-").to_lowercase()
 }
 
-/// Builds a middleware function that adds request headers indicating the version of the data plane making the request.
+/// Version of the Datadog Agent that this release line of the data plane is paired with.
 ///
-/// Adds the `dd-agent-version` header with the version of the data plane (`x.y.z`), and the `User-Agent` header with
-/// the name of data plane and the version, such as `agent-data-plane/x.y.z`.`
-pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
-    let app_details = saluki_metadata::get_app_details();
-    let formatted_full_name = formatted_app_name(app_details);
+/// The data plane reports this version when `DD_AGENT_VERSION` is not set at build time.
+const PAIRED_AGENT_VERSION: &str = "7.87.0-rc.3";
 
-    let agent_version_header_value = HeaderValue::from_static(app_details.version().raw());
-    let raw_user_agent_header_value = format!("{}/{}", formatted_full_name, app_details.version().raw());
+/// Name in the `User-Agent` header of the Datadog Agent's forwarder.
+const AGENT_USER_AGENT_NAME: &str = "datadog-agent";
+
+/// Version of the Datadog `agent-payload` protobuf definitions that the paired Datadog Agent is built with.
+///
+/// The Datadog Agent sends it in the `DD-Agent-Payload` header of every protobuf metrics payload.
+const AGENT_PAYLOAD_VERSION: &str = "v5.0.217";
+
+static DD_AGENT_PAYLOAD_HEADER: HeaderName = HeaderName::from_static("dd-agent-payload");
+
+/// Returns the Datadog Agent version that the data plane reports to the intake.
+///
+/// This is the `DD_AGENT_VERSION` value set at build time, or the version of the paired Datadog Agent when it isn't set.
+pub fn reported_agent_version() -> &'static str {
+    datadog_agent_commons::agent_version::version_string().unwrap_or(PAIRED_AGENT_VERSION)
+}
+
+/// Returns the `DD-Agent-Payload` header that the Datadog Agent sends with protobuf metrics payloads.
+pub fn agent_payload_header() -> (HeaderName, HeaderValue) {
+    (
+        DD_AGENT_PAYLOAD_HEADER.clone(),
+        HeaderValue::from_static(AGENT_PAYLOAD_VERSION),
+    )
+}
+
+/// Builds a middleware function that adds request headers indicating the version of the sender.
+///
+/// Like the Datadog Agent's forwarder, adds the `dd-agent-version` header with the reported Agent version (`x.y.z`), and
+/// the `User-Agent` header `datadog-agent/x.y.z`. See [`reported_agent_version`].
+pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
+    let agent_version = reported_agent_version();
+
+    let agent_version_header_value =
+        HeaderValue::from_str(agent_version).expect("should not fail to construct DD-Agent-Version header value");
+    let raw_user_agent_header_value = format!("{}/{}", AGENT_USER_AGENT_NAME, agent_version);
     let user_agent_header_value = HeaderValue::from_maybe_shared(raw_user_agent_header_value)
         .expect("should not fail to construct User-Agent header value");
 
@@ -331,13 +361,9 @@ mod tests {
 
     #[test]
     fn with_version_info_sets_agent_version_and_user_agent_headers() {
-        let app_details = saluki_metadata::get_app_details();
-        let expected_version = app_details.version().raw();
-        let expected_user_agent = format!(
-            "{}/{}",
-            app_details.full_name().replace([' ', '_'], "-").to_lowercase(),
-            expected_version,
-        );
+        // Without `DD_AGENT_VERSION` at build time, the data plane reports the version of the paired Datadog Agent.
+        let expected_version = datadog_agent_commons::agent_version::version_string().unwrap_or("7.87.0-rc.3");
+        let expected_user_agent = format!("datadog-agent/{}", expected_version);
 
         let middleware = with_version_info();
         let request = Request::builder()
