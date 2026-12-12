@@ -14,7 +14,7 @@ use tracing::warn;
 
 use super::{
     endpoint::{EndpointConfiguration, MetricsEndpoint},
-    metric_has_emittable_values, sketch_has_emittable_values, v1,
+    metric_has_emittable_values, series_interval_secs, sketch_has_emittable_values, v1,
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
@@ -349,8 +349,8 @@ fn encode_series_metric(
         write_point(output_stream, scratch_buf, value, timestamp)?;
     }
 
-    if let Some(interval) = maybe_interval {
-        output_stream.write_int64(constants::SERIES_INTERVAL_FIELD_NUMBER, interval.as_secs() as i64)?;
+    if let Some(interval) = series_interval_secs(metric) {
+        output_stream.write_int64(constants::SERIES_INTERVAL_FIELD_NUMBER, interval as i64)?;
     }
 
     Ok(())
@@ -652,7 +652,7 @@ mod tests {
     use protobuf::{CodedOutputStream, Message};
     use saluki_common::iter::ReusableDeduplicator;
     use saluki_core::data_model::{
-        event::metric::{context::Context, Metric, MetricMetadata, MetricValues},
+        event::metric::{context::Context, Metric, MetricMetadata, MetricOrigin, MetricValues},
         tags::SharedTagSet,
     };
     use stringtheory::MetaString;
@@ -824,6 +824,55 @@ mod tests {
         let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
         let values: Vec<f64> = series.points.iter().map(|point| point.value).collect();
         assert_eq!(values, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn encodes_dogstatsd_series_interval() {
+        // The Agent reports a 10 second interval on every series it builds from DogStatsD samples. Series from other
+        // sources report none.
+        let dogstatsd_metadata = || MetricMetadata::default().with_origin(MetricOrigin::dogstatsd());
+        let cases = [
+            (
+                Metric::from_parts(
+                    Context::from_static_parts("dsd.gauge", &[]),
+                    MetricValues::gauge(1.0),
+                    dogstatsd_metadata(),
+                ),
+                10,
+            ),
+            (
+                Metric::from_parts(
+                    Context::from_static_parts("dsd.set", &[]),
+                    MetricValues::set("alpha"),
+                    dogstatsd_metadata(),
+                ),
+                10,
+            ),
+            (Metric::gauge("other.gauge", 1.0), 0),
+        ];
+
+        for (metric, expected_interval) in cases {
+            let host_tags = SharedTagSet::default();
+            let mut scratch_buf = Vec::new();
+            let mut tags_deduplicator = ReusableDeduplicator::new();
+            let mut payload = Vec::new();
+            {
+                let mut writer = CodedOutputStream::vec(&mut payload);
+                encode_series_metric(
+                    &metric,
+                    &host_tags,
+                    &mut writer,
+                    &mut scratch_buf,
+                    &mut tags_deduplicator,
+                )
+                .expect("series should encode");
+                writer.flush().expect("payload should flush");
+            }
+
+            let series =
+                datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+            assert_eq!(series.interval, expected_interval, "{}", metric.context().name());
+        }
     }
 
     #[test]
