@@ -246,7 +246,7 @@ async fn create_topology(
     }
 
     if dp.events_pipeline_required() {
-        add_baseline_events_pipeline_to_blueprint(&mut blueprint, &shared)?;
+        add_baseline_events_pipeline_to_blueprint(&mut blueprint, &shared, env_provider).await?;
     }
 
     if dp.service_checks_pipeline_required(otlp) {
@@ -587,9 +587,16 @@ async fn add_baseline_logs_pipeline_to_blueprint(
     Ok(())
 }
 
-fn add_baseline_events_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration,
+async fn add_baseline_events_pipeline_to_blueprint(
+    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
+    // Like the Agent's serializer, the encoder writes the Agent's hostname to the `internalHostname` field of each
+    // events payload.
+    let internal_hostname = env_provider
+        .host()
+        .get_hostname()
+        .await
+        .error_context("Failed to get hostname for events.")?;
     let metrics_encoding = &shared.metrics_encoding;
     let compression = &shared.endpoints.compression;
     // TODO(#3001): pass `shared.metrics_encoding.flush_timeout`; the default preserves existing behavior.
@@ -600,6 +607,7 @@ fn add_baseline_events_pipeline_to_blueprint(
             compressor_kind: compression.compressor_kind.clone(),
             zstd_level: compression.effective_zstd_level(),
             log_payloads: metrics_encoding.log_payloads,
+            internal_hostname: MetaString::from(internal_hostname),
         },
         DEFAULT_ENCODER_FLUSH_TIMEOUT,
     );
