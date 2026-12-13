@@ -1705,7 +1705,7 @@ pub(super) fn series_interval_secs(metric: &Metric) -> Option<u64> {
         MetricValues::Counter(..) | MetricValues::Gauge(..) | MetricValues::Set(..) => metric
             .metadata()
             .origin()
-            .filter(|origin| origin.is_dogstatsd())
+            .filter(|origin| origin.is_time_sampled())
             .map(|_| DOGSTATSD_SERIES_INTERVAL_SECS),
         MetricValues::Histogram(..) | MetricValues::Distribution(..) => None,
     }
@@ -1778,21 +1778,12 @@ fn write_metric_to_v3(
     }
     builder.set_resources(&resources);
 
-    // Origin metadata
-    if let Some(origin) = metric.metadata().origin() {
-        match origin {
-            MetricOrigin::SourceType(source_type) => {
-                builder.set_source_type(source_type.as_ref());
-            }
-            MetricOrigin::OriginMetadata {
-                product,
-                subproduct,
-                product_detail,
-            } => {
-                builder.set_origin(*product, *subproduct, *product_detail, false);
-            }
-        }
+    // Origin metadata. Like the Datadog Agent, write origin metadata for every metric.
+    if let Some(MetricOrigin::SourceType(source_type)) = metric.metadata().origin() {
+        builder.set_source_type(source_type.as_ref());
     }
+    let (product, subproduct, product_detail) = MetricOrigin::agent_origin_metadata(metric.metadata().origin());
+    builder.set_origin(product, subproduct, product_detail, false);
 
     if metric_type != V3MetricType::Sketch {
         if let Some(unit) = metric.metadata().unit() {
@@ -2632,10 +2623,15 @@ mod tests {
         assert_eq!(column(VALUE_SINT64_FIELD_NUMBER), Some(&[84][..]));
     }
 
+    /// Returns `metric` with the given origin.
+    fn with_origin(metric: Metric, origin: MetricOrigin) -> Metric {
+        let (context, values, metadata) = metric.into_parts();
+        Metric::from_parts(context, values, metadata.with_origin(origin))
+    }
+
     /// Returns `metric` with the origin the DogStatsD source gives every metric it receives.
     fn from_dogstatsd(metric: Metric) -> Metric {
-        let (context, values, metadata) = metric.into_parts();
-        Metric::from_parts(context, values, metadata.with_origin(MetricOrigin::dogstatsd()))
+        with_origin(metric, MetricOrigin::dogstatsd())
     }
 
     #[test]
@@ -2650,6 +2646,17 @@ mod tests {
             (Metric::rate("other.rate", 1.0, Duration::from_secs(15)), Some(15)),
             (Metric::rate("other.unnormalized.rate", 1.0, Duration::ZERO), Some(0)),
             (from_dogstatsd(Metric::distribution("dsd.dist", 1.0)), None),
+            (
+                with_origin(Metric::counter("agent.count", 1.0), MetricOrigin::agent_time_sampler()),
+                Some(10),
+            ),
+            (
+                with_origin(
+                    Metric::gauge("agent.gauge", 1.0),
+                    MetricOrigin::SourceType("System".into()),
+                ),
+                None,
+            ),
         ];
 
         for (metric, expected) in cases {
@@ -2677,6 +2684,31 @@ mod tests {
 
         // Packed varints: 10, 10, 0, 10.
         assert_eq!(intervals, Some(&[10, 10, 0, 10][..]));
+    }
+
+    #[test]
+    fn v3_encodes_agent_origin_for_metrics_without_origin_metadata() {
+        const ORIGIN_INFOS_FIELD_NUMBER: u32 = 24;
+
+        // Like the Agent, every series carries origin metadata: metrics without a metric source share the Agent origin
+        // (10, 0, 0), interned as the first origin.
+        let metrics = vec![
+            Metric::gauge("v3.plain.gauge", 1.0),
+            with_origin(
+                Metric::gauge("v3.system.gauge", 1.0),
+                MetricOrigin::SourceType("System".into()),
+            ),
+        ];
+        let encoded = encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+        let origins = encoded
+            .stats
+            .columns
+            .iter()
+            .find(|column| column.field_number == ORIGIN_INFOS_FIELD_NUMBER)
+            .map(|column| &encoded.payload[column.range.clone()]);
+
+        // Delta-encoded, zigzag sint64 origin ids: 1, 1.
+        assert_eq!(origins, Some(&[2, 0][..]));
     }
 
     #[tokio::test]
@@ -3276,6 +3308,8 @@ mod tests {
         let mut expected = writer.write(V3MetricType::Gauge, "series.tags");
         expected.set_tags(["env:prod", "device", "dd.internal.resource", "env:stage"].into_iter());
         expected.set_resources(&[("pod", "namespace:pod-a")]);
+        // Like the Agent, a metric without a metric source carries the Agent origin.
+        expected.set_origin(10, 0, 0, false);
         expected.add_point(0, 1.0);
         expected.close();
 
