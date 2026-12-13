@@ -1016,9 +1016,15 @@ async fn run_endpoint_io_loop<B>(
     tokio::pin!(purge_deadline);
 
     loop {
-        if closed && !done && ((!pending_txns.has_high_priority() && in_flight.is_empty()) || config.stop_timeout.is_zero()) {
+        if closed
+            && !done
+            && ((!pending_txns.has_high_priority() && in_flight.is_empty()) || config.stop_timeout.is_zero())
+        {
             done = true;
-            debug!(endpoint_url, "Shutdown purge complete. Settling any in-flight requests...");
+            debug!(
+                endpoint_url,
+                "Shutdown purge complete. Settling any in-flight requests..."
+            );
             in_flight_shutdown.cancel();
         }
 
@@ -3239,7 +3245,11 @@ mod tests {
             outcome.result
         );
         assert_eq!(outcome.answered, 0, "the endpoint should not have answered any request");
-        assert_eq!(outcome.persisted.len(), 2, "both transactions should have been persisted");
+        assert_eq!(
+            outcome.persisted.len(),
+            2,
+            "both transactions should have been persisted"
+        );
     }
 
     /// Shuts down a forwarder, with disk persistence enabled and a single request allowed in flight, after sending it
@@ -3284,7 +3294,10 @@ mod tests {
             shutdown.await;
             handle.shutdown();
         });
-        requests.recv().await.expect("the endpoint should receive the first request");
+        requests
+            .recv()
+            .await
+            .expect("the endpoint should receive the first request");
 
         let result = supervisor.shutdown().await;
 
