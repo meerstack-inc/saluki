@@ -217,6 +217,7 @@ async fn create_topology(
     }
 
     // Traces and APM stats don't share `dd_out`, so routing them elsewhere never affects metrics, logs, or events.
+    #[cfg(feature = "apm")]
     if dp.traces_forwarder_required(otlp) {
         let dd_traces_forwarder_config = DatadogForwarderConfiguration::new(
             traces_forwarder_configuration(&shared),
@@ -253,6 +254,7 @@ async fn create_topology(
         add_baseline_service_checks_pipeline_to_blueprint(&mut blueprint, &shared)?;
     }
 
+    #[cfg(feature = "apm")]
     if dp.traces_pipeline_required(otlp) {
         add_baseline_traces_pipeline_to_blueprint(
             &mut blueprint,
@@ -271,7 +273,15 @@ async fn create_topology(
         add_liveness_source_to_blueprint(&mut blueprint, env_provider, add_container_tags).await?;
     }
 
+    for pipeline in dp.pipelines_left_out() {
+        error!(
+            pipeline,
+            "The configuration enables this pipeline, but this build leaves it out. ADP runs without it."
+        );
+    }
+
     // Now we move on to our actual data pipelines.
+    #[cfg(feature = "checks-ipc")]
     if dp.checks_enabled() {
         add_checks_pipeline_to_blueprint(
             &mut blueprint,
@@ -288,6 +298,7 @@ async fn create_topology(
         None
     };
 
+    #[cfg(feature = "otlp")]
     if otlp.enabled() {
         add_otlp_pipeline_to_blueprint(
             &mut blueprint,
@@ -299,6 +310,7 @@ async fn create_topology(
         .await?;
     }
 
+    #[cfg(feature = "apm")]
     if dp.apm_enabled() {
         add_apm_pipeline_to_blueprint(
             &mut blueprint,
@@ -351,6 +363,7 @@ async fn add_liveness_source_to_blueprint(
     Ok(())
 }
 
+#[cfg(feature = "checks-ipc")]
 async fn add_checks_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, checks: &checks::Domain, logs_input: &str,
     env_provider: &RemoteAgentEnvironmentProvider,
@@ -666,6 +679,7 @@ fn add_baseline_service_checks_pipeline_to_blueprint(
     Ok(())
 }
 
+#[cfg(feature = "apm")]
 async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, trace_sampling: Option<TraceSamplingSubscription>,
@@ -1080,6 +1094,7 @@ async fn add_dsd_pipeline_to_blueprint(
     })
 }
 
+#[cfg(feature = "apm")]
 async fn add_apm_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, agent_client: Option<&RemoteAgentClientConfiguration>,
@@ -1119,6 +1134,7 @@ async fn add_apm_pipeline_to_blueprint(
     Ok(())
 }
 
+#[cfg(feature = "otlp")]
 /// Builds the transforms that only OTLP traces go through before they join the shared trace pipeline at
 /// `traces_process`.
 fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfiguration {
@@ -1139,6 +1155,7 @@ fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfigurati
         .with_transform_builder("ottl_transform", ottl_transform_config)
 }
 
+#[cfg(feature = "otlp")]
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
@@ -1221,6 +1238,7 @@ const OTLP_TRACES_ENRICH: &str = "otlp_traces_enrich";
 /// rates. OTLP logs go to `logs_input`, the component that logs enter the logs pipeline through. When no signal is
 /// internal, the source has no output path of its own, but a topology can't hold a component with no connections, so
 /// it connects to [`OTLP_BLACKHOLE`].
+#[cfg(feature = "otlp")]
 fn otlp_source_edges(routes: OtlpRoutes, logs_input: &'static str) -> Vec<(&'static str, &'static str)> {
     let edges = [
         (routes.metrics, "otlp_in.metrics", "metrics_enrich"),
@@ -1368,6 +1386,7 @@ mod tests {
         AggregateContextSnapshotEntry::for_test(Context::from_static_name(name), AggregateMetricType::Gauge)
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_source_edges_follow_the_routes() {
         use OtlpRoute::{Disabled, Internal, Proxied};
@@ -1413,6 +1432,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "otlp")]
     #[tokio::test]
     async fn otlp_source_edges_target_components_that_the_topology_builds() {
         use OtlpRoute::{Disabled, Internal, Proxied};

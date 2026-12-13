@@ -141,9 +141,33 @@ impl<'a> DataPlaneConfiguration<'a> {
         })
     }
 
-    /// Returns `true` if Checks is enabled.
+    /// Returns `true` if Checks is enabled and this build has the checks IPC pipeline (`checks-ipc` feature).
     pub const fn checks_enabled(&self) -> bool {
-        self.config.control.checks
+        self.config.control.checks && cfg!(feature = "checks-ipc")
+    }
+
+    /// Returns `true` if OTLP is enabled and this build has OTLP ingest (`otlp` feature).
+    const fn otlp_on(&self) -> bool {
+        self.config.control.otlp && cfg!(feature = "otlp")
+    }
+
+    /// Names the pipelines that the configuration enables but this build leaves out.
+    ///
+    /// A build without the `checks-ipc`, `otlp` or `apm` feature (such as a DogStatsD-only binary) treats such a
+    /// pipeline as disabled: it runs without it and logs an error, rather than failing startup.
+    pub fn pipelines_left_out(&self) -> Vec<&'static str> {
+        let control = &self.config.control;
+        let mut left_out = Vec::new();
+        if control.checks && !cfg!(feature = "checks-ipc") {
+            left_out.push("checks");
+        }
+        if control.otlp && !cfg!(feature = "otlp") {
+            left_out.push("otlp");
+        }
+        if control.apm && !cfg!(feature = "apm") {
+            left_out.push("apm");
+        }
+        left_out
     }
 
     /// Returns `true` if DogStatsD is enabled.
@@ -156,7 +180,7 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// Like the Agent, ADP then runs without OTLP ingest instead of failing startup. It is `false` when receiver TLS
     /// blocks OTLP ingest, so a blocked pipeline gets one error.
     pub const fn otlp_enabled_without_signals(&self) -> bool {
-        self.config.control.otlp && !self.otlp_tls_blocked() && !self.otlp_signals_enabled()
+        self.otlp_on() && !self.otlp_tls_blocked() && !self.otlp_signals_enabled()
     }
 
     /// Returns `true` if OTLP is enabled and any proxy flag is set, even for a signal that isn't accepted.
@@ -164,7 +188,7 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// The flags select OTLP proxy mode, in which the Agent moves its OTLP receiver to the endpoints that ADP proxies
     /// to. ADP proxies a signal only when it accepts it and the signal's own flag is set: see [`OtlpPlan`].
     pub const fn otlp_proxy_mode(&self) -> bool {
-        self.config.control.otlp && self.config.domains.otlp.proxy.enabled()
+        self.otlp_on() && self.config.domains.otlp.proxy.enabled()
     }
 
     /// Returns `true` if ADP is in OTLP proxy mode and a receiver sets `tls`.
@@ -185,7 +209,7 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// It is `false` when receiver TLS blocks OTLP ingest or no signal is accepted, so ADP logs one error.
     const fn otlp_without_endpoints(&self) -> bool {
         let receiver = &self.config.domains.otlp.receiver;
-        self.config.control.otlp
+        self.otlp_on()
             && !self.otlp_tls_blocked()
             && self.otlp_signals_enabled()
             && receiver.grpc.endpoint.is_empty()
@@ -212,9 +236,9 @@ impl<'a> DataPlaneConfiguration<'a> {
         signals.metrics || signals.logs || signals.traces
     }
 
-    /// Returns `true` if the APM pipeline is enabled.
+    /// Returns `true` if the APM pipeline is enabled and this build has it (`apm` feature).
     pub const fn apm_enabled(&self) -> bool {
-        self.config.control.apm
+        self.config.control.apm && cfg!(feature = "apm")
     }
 
     /// Returns `true` if any data pipelines are enabled.
@@ -363,7 +387,7 @@ impl OtlpPlan {
         } else {
             None
         };
-        let enabled = dp.config.control.otlp && blocked.is_none();
+        let enabled = dp.otlp_on() && blocked.is_none();
         let signals = dp.otlp_signals();
         let proxy = &otlp.proxy;
         Self {
@@ -564,7 +588,59 @@ async fn find_otlp_proxy_loop(otlp: &otlp::Domain, destinations: &OtlpProxyDesti
     None
 }
 
+/// Tests that hold for every combination of the `otlp`, `apm` and `checks-ipc` features.
 #[cfg(test)]
+mod build_feature_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_without_a_pipeline_treats_it_as_disabled() {
+        let mut config = SalukiConfiguration::default();
+        config.control.checks = true;
+        config.control.dogstatsd = true;
+        config.control.otlp = true;
+        config.control.apm = true;
+        config.domains.otlp.receiver.grpc.endpoint = "localhost:4317".to_string();
+        config.domains.otlp.receiver.metrics_enabled = true;
+        config.domains.otlp.receiver.logs_enabled = true;
+        config.control.logs_enabled = true;
+        config.domains.otlp.traces.enabled = true;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        let checks = cfg!(feature = "checks-ipc");
+        let otlp_built = cfg!(feature = "otlp");
+        let apm = cfg!(feature = "apm");
+        assert_eq!(dp.checks_enabled(), checks);
+        assert_eq!(dp.apm_enabled(), apm);
+        assert_eq!(otlp.enabled(), otlp_built);
+        // Checks need the logs pipeline; without them and without OTLP logs, nothing needs it.
+        assert_eq!(dp.logs_pipeline_required(&otlp), checks || otlp_built);
+        assert_eq!(dp.traces_pipeline_required(&otlp), apm || otlp_built);
+        assert!(dp.metrics_pipeline_required(&otlp));
+
+        let mut expected = Vec::new();
+        if !checks {
+            expected.push("checks");
+        }
+        if !otlp_built {
+            expected.push("otlp");
+        }
+        if !apm {
+            expected.push("apm");
+        }
+        assert_eq!(dp.pipelines_left_out(), expected);
+
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        assert!(DataPlaneConfiguration::from_configuration(&config)
+            .pipelines_left_out()
+            .is_empty());
+    }
+}
+
+// These tests cover the OTLP, APM and checks pipelines, so they need a build that has all three.
+#[cfg(all(test, feature = "otlp", feature = "apm", feature = "checks-ipc"))]
 mod tests {
     use agent_data_plane_config::domains::otlp::Proxy;
     use datadog_agent_commons::platform::PlatformSettings;

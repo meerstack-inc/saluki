@@ -148,6 +148,8 @@ mod tests {
         expected: BOTH,
     };
 
+    // The cases need the APM and OTLP trace pipelines; a build without them subscribes to no product.
+    #[cfg(all(feature = "otlp", feature = "apm"))]
     #[tokio::test]
     async fn enabled_products_requires_a_product_key_and_a_consumer() {
         let cases = [

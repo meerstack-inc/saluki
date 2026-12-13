@@ -6,6 +6,12 @@
 
 #![deny(warnings)]
 #![deny(missing_docs)]
+// A build without OTLP, APM or checks IPC (`--no-default-features`, e.g. a DogStatsD-only binary) leaves the
+// configuration helpers of the missing pipelines unused; they stay compiled and are dropped at link time.
+#![cfg_attr(
+    not(all(feature = "otlp", feature = "apm", feature = "checks-ipc")),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 use std::{ffi::OsString, path::Path, time::Instant};
 
 use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
