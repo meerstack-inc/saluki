@@ -2,7 +2,7 @@ use std::{fmt, num::NonZeroU64};
 
 use datadog_protos::metrics as proto;
 use ddsketch::DDSketch;
-use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
+use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
 use protobuf::{rt::WireType, CodedOutputStream, Enum};
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::data_model::{
@@ -18,6 +18,7 @@ use super::{
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
+    middleware::agent_payload_header,
     request_builder::{EndpointEncoder, RequestBuilder},
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, METRICS_SERIES_V1_PATH,
     METRICS_SERIES_V2_PATH, METRICS_SKETCHES_PATH,
@@ -58,6 +59,7 @@ pub struct MetricsEndpointEncoder {
     packed_scratch_buf: Vec<u8>,
     additional_tags: SharedTagSet,
     tags_deduplicator: ReusableDeduplicator<str>,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 impl MetricsEndpointEncoder {
@@ -70,6 +72,11 @@ impl MetricsEndpointEncoder {
             packed_scratch_buf: Vec::new(),
             additional_tags: SharedTagSet::default(),
             tags_deduplicator: ReusableDeduplicator::new(),
+            // Like the Datadog Agent, send the `DD-Agent-Payload` header with protobuf payloads only.
+            extra_headers: match endpoint {
+                MetricsEndpoint::SeriesV1 => Vec::new(),
+                MetricsEndpoint::SeriesV2 | MetricsEndpoint::Sketches => vec![agent_payload_header()],
+            },
         }
     }
 
@@ -226,6 +233,10 @@ impl EndpointEncoder for MetricsEndpointEncoder {
             MetricsEndpoint::SeriesV1 => v1::CONTENT_TYPE.clone(),
             MetricsEndpoint::SeriesV2 | MetricsEndpoint::Sketches => HeaderValue::from_static("application/x-protobuf"),
         }
+    }
+
+    fn additional_headers(&self) -> &[(HeaderName, HeaderValue)] {
+        &self.extra_headers
     }
 }
 
@@ -882,6 +893,21 @@ mod tests {
         assert!(!sketches_endpoint.is_valid_input(&set));
         assert!(sketches_endpoint.is_valid_input(&histogram));
         assert!(sketches_endpoint.is_valid_input(&distribution));
+    }
+
+    #[test]
+    fn protobuf_endpoints_send_the_agent_payload_header() {
+        // Like the Datadog Agent, only protobuf payloads carry the `DD-Agent-Payload` header.
+        let series_v1 = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV1);
+        assert!(series_v1.additional_headers().is_empty());
+
+        for endpoint in [MetricsEndpoint::SeriesV2, MetricsEndpoint::Sketches] {
+            let encoder = MetricsEndpointEncoder::from_endpoint(endpoint);
+            let headers = encoder.additional_headers();
+            assert_eq!(1, headers.len());
+            assert_eq!("dd-agent-payload", headers[0].0.as_str());
+            assert_eq!("v5.0.217", headers[0].1);
+        }
     }
 
     #[test]
