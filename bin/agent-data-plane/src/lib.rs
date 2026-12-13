@@ -39,6 +39,13 @@ mod remote_config;
 
 pub(crate) mod state;
 
+// The binary installs the global allocator. Unit tests of this library have no binary, and some of them observe
+// allocations through the tracking allocator, so install it for them here.
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOC: saluki_common::resource_tracking::TrackingAllocator<std::alloc::System> =
+    saluki_common::resource_tracking::TrackingAllocator::new(std::alloc::System);
+
 pub mod extension;
 
 /// Identity of this application.
