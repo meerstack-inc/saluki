@@ -83,7 +83,7 @@ pub(super) fn encode_series_metric(
 
     obj.insert("type".into(), JsonValue::String(type_str.into()));
 
-    let interval_secs = maybe_interval.map(|interval| interval.as_secs() as i64).unwrap_or(0);
+    let interval_secs = super::series_interval_secs(metric).unwrap_or(0) as i64;
     obj.insert("interval".into(), JsonValue::from(interval_secs));
 
     if let Some(MetricOrigin::SourceType(source_type)) = metric.metadata().origin() {
@@ -146,6 +146,17 @@ mod tests {
             .map(|point| point[1].as_f64().expect("point value is a number"))
             .collect();
         assert_eq!(values, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn dogstatsd_series_report_the_agent_bucket_interval() {
+        let gauge = Metric::from_parts(
+            Context::from_static_parts("dsd.gauge", &[]),
+            MetricValues::gauge(1.0),
+            MetricMetadata::default().with_origin(MetricOrigin::dogstatsd()),
+        );
+        assert_eq!(encode_one(&gauge)["interval"], 10);
+        assert_eq!(encode_one(&Metric::gauge("other.gauge", 1.0))["interval"], 0);
     }
 
     #[test]
