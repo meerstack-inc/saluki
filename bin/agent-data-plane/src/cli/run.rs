@@ -4,19 +4,25 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "checks-ipc")]
+use agent_data_plane_config::domains::checks;
+#[cfg(feature = "apm")]
+use agent_data_plane_config::domains::traces::ApmFeature;
+#[cfg(feature = "otlp")]
+use agent_data_plane_config::domains::traces::Domain as TracesDomain;
 use agent_data_plane_config::{
     defaults::DEFAULT_ENCODER_FLUSH_TIMEOUT,
-    domains::{
-        checks, logs, multi_region_failover,
-        traces::{ApmFeature, Domain as TracesDomain},
-    },
+    domains::{logs, multi_region_failover},
     shared::{Secrets, SharedConfiguration},
     SalukiConfiguration,
 };
 use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
 use argh::FromArgs;
 use bytesize::ByteSize;
-use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
+#[cfg(feature = "apm")]
+use datadog_agent_apm::sampling::TraceSamplingSubscription;
+#[cfg(feature = "apm")]
+use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use datadog_agent_commons::{ipc::config::RemoteAgentClientConfiguration, platform::PlatformSettings};
 use datadog_agent_runtime::{
     env::RemoteAgentEnvironmentProvider,
@@ -25,60 +31,70 @@ use datadog_agent_runtime::{
 use futures::StreamExt as _;
 use saluki_app::bootstrap::BootstrapGuard;
 use saluki_common::sync::live::Live;
+#[cfg(feature = "checks-ipc")]
+use saluki_components::sources::ChecksIPCConfiguration;
+#[cfg(feature = "otlp")]
+use saluki_components::sources::{OtlpConfiguration, OtlpRoute, OtlpRoutes};
+#[cfg(feature = "apm")]
 use saluki_components::{
-    config::{
-        AgentEnv, AutoscalingFailoverConfiguration, ClusterAgentConfiguration, MetricsEndpointRoutingConfiguration,
-    },
+    config::AgentEnv,
+    destinations::BlackholeConfiguration,
+    encoders::DatadogApmStatsEncoderConfiguration,
+    transforms::{DatadogTraceNormalizerConfiguration, TraceObfuscationConfiguration},
+};
+use saluki_components::{
+    config::{AutoscalingFailoverConfiguration, ClusterAgentConfiguration, MetricsEndpointRoutingConfiguration},
     destinations::{
-        BlackholeConfiguration, DogStatsDClientTelemetryConfiguration, DogStatsDDebugLogConfiguration,
-        DogStatsDStatisticsConfiguration,
+        DogStatsDClientTelemetryConfiguration, DogStatsDDebugLogConfiguration, DogStatsDStatisticsConfiguration,
     },
     encoders::{
-        BufferedIncrementalConfiguration, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration,
-        DatadogLogsConfiguration, DatadogServiceChecksConfiguration,
+        BufferedIncrementalConfiguration, DatadogEventsConfiguration, DatadogLogsConfiguration,
+        DatadogServiceChecksConfiguration,
     },
     forwarders::{ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, RoutingTargetCatalog},
     sources::{
-        ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
-        DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration, ListenerRequirement,
-        OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
+        DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration, DogStatsDReplayAPIHandler,
+        DogStatsDReplayControl, EnablePayloadsConfiguration, ListenerRequirement, OriginEnrichmentConfiguration,
     },
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
-        ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
-        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
-        TraceObfuscationConfiguration,
+        ChainedConfiguration, DogStatsDMapperConfiguration, HistogramConfiguration, HostEnrichmentConfiguration,
+        LogsProcessingRulesConfiguration,
     },
 };
 use saluki_core::{
     runtime::Supervisor,
     topology::{EdgeCondition, TopologyBlueprint},
 };
-use saluki_env::{
-    features::{self, Feature, FeatureDetector},
-    EnvironmentProvider as _, HostProvider as _,
-};
+#[cfg(feature = "apm")]
+use saluki_env::features::{Feature, FeatureDetector};
+use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
+#[cfg(feature = "checks-ipc")]
 use saluki_io::net::ListenAddress;
 use stringtheory::MetaString;
 use tracing::{debug, error, info, warn};
 
+#[cfg(feature = "apm")]
 use crate::{
     component_inputs::{
-        apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        dogstatsd_mapper_profiles, forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
-        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
-        otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
-        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+        apm_source_configuration, apm_stats_configuration, container_tags_buffer, obfuscation_configuration,
         trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
         traces_forwarder_configuration,
     },
+    components::apm_onboarding::ApmOnboardingConfiguration,
+};
+use crate::{
+    component_inputs::{
+        datadog_metrics_configuration, dogstatsd_mapper_profiles, forwarder_configuration, logs_processing_rules,
+        logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration, origin_tag_cardinality,
+        resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+    },
     components::{
-        apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
+        dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
         dogstatsd_post_aggregate_filter::DogStatsDPostAggregateFilterConfiguration,
         dogstatsd_prefix_filter::DogStatsDPrefixFilterConfiguration, host_tags::HostTagsConfiguration,
         liveness::LivenessConfiguration, metric_filter::MetricFilterConfiguration,
-        ottl_filter_processor::OttlFilterConfiguration, ottl_transform_processor::OttlTransformConfiguration,
         tag_filterlist::TagFilterlistConfiguration,
     },
     config::{DataPlaneConfiguration, OtlpPlan},
@@ -88,6 +104,16 @@ use crate::{
         DogStatsDAPIWorker,
     },
     remote_config::{self, RemoteConfigSubscriptions},
+};
+#[cfg(feature = "otlp")]
+use crate::{
+    component_inputs::{
+        otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
+        otlp_traces_settings, ottl_error_mode,
+    },
+    components::{
+        ottl_filter_processor::OttlFilterConfiguration, ottl_transform_processor::OttlTransformConfiguration,
+    },
 };
 
 /// Runs the data plane.
@@ -157,10 +183,14 @@ async fn create_topology(
     blueprint.with_shutdown_timeout(dp.stop_timeout());
     let shared = config.shared.clone();
 
+    // Only the APM and OTLP trace pipelines consume the Remote Configuration subscriptions.
+    #[cfg(feature = "apm")]
     let RemoteConfigSubscriptions {
         trace_sampling,
         semantic_registry,
     } = rc_subscriptions;
+    #[cfg(not(feature = "apm"))]
+    drop(rc_subscriptions);
 
     // Like the Agent, run without OTLP ingest rather than failing startup when no OTLP signal is enabled.
     if dp.otlp_enabled_without_signals() {
@@ -217,6 +247,7 @@ async fn create_topology(
     }
 
     // Traces and APM stats don't share `dd_out`, so routing them elsewhere never affects metrics, logs, or events.
+    #[cfg(feature = "apm")]
     if dp.traces_forwarder_required(otlp) {
         let dd_traces_forwarder_config = DatadogForwarderConfiguration::new(
             traces_forwarder_configuration(&shared),
@@ -253,6 +284,7 @@ async fn create_topology(
         add_baseline_service_checks_pipeline_to_blueprint(&mut blueprint, &shared)?;
     }
 
+    #[cfg(feature = "apm")]
     if dp.traces_pipeline_required(otlp) {
         add_baseline_traces_pipeline_to_blueprint(
             &mut blueprint,
@@ -271,7 +303,15 @@ async fn create_topology(
         add_liveness_source_to_blueprint(&mut blueprint, env_provider, add_container_tags).await?;
     }
 
+    for pipeline in dp.pipelines_left_out() {
+        error!(
+            pipeline,
+            "The configuration enables this pipeline, but this build leaves it out. ADP runs without it."
+        );
+    }
+
     // Now we move on to our actual data pipelines.
+    #[cfg(feature = "checks-ipc")]
     if dp.checks_enabled() {
         add_checks_pipeline_to_blueprint(
             &mut blueprint,
@@ -288,6 +328,7 @@ async fn create_topology(
         None
     };
 
+    #[cfg(feature = "otlp")]
     if otlp.enabled() {
         add_otlp_pipeline_to_blueprint(
             &mut blueprint,
@@ -299,6 +340,7 @@ async fn create_topology(
         .await?;
     }
 
+    #[cfg(feature = "apm")]
     if dp.apm_enabled() {
         add_apm_pipeline_to_blueprint(
             &mut blueprint,
@@ -351,6 +393,7 @@ async fn add_liveness_source_to_blueprint(
     Ok(())
 }
 
+#[cfg(feature = "checks-ipc")]
 async fn add_checks_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, checks: &checks::Domain, logs_input: &str,
     env_provider: &RemoteAgentEnvironmentProvider,
@@ -554,6 +597,7 @@ const LOGS_PROCESS: &str = "logs_process";
 /// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
 /// an extra component otherwise. Invalid rules select `logs_process` too, though building the logs pipeline fails on
 /// them first.
+#[cfg(any(feature = "checks-ipc", feature = "otlp"))]
 fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
     match logs.validate_processing_rules() {
         Ok(rules) if logs_processing_rules(&rules).is_empty() => "dd_logs_encode",
@@ -666,6 +710,7 @@ fn add_baseline_service_checks_pipeline_to_blueprint(
     Ok(())
 }
 
+#[cfg(feature = "apm")]
 async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, trace_sampling: Option<TraceSamplingSubscription>,
@@ -1080,6 +1125,7 @@ async fn add_dsd_pipeline_to_blueprint(
     })
 }
 
+#[cfg(feature = "apm")]
 async fn add_apm_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, agent_client: Option<&RemoteAgentClientConfiguration>,
@@ -1121,6 +1167,7 @@ async fn add_apm_pipeline_to_blueprint(
 
 /// Builds the transforms that only OTLP traces go through before they join the shared trace pipeline at
 /// `traces_process`.
+#[cfg(feature = "otlp")]
 fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfiguration {
     let ottl_filter = &traces.ottl_filter;
     let ottl_filter_config = OttlFilterConfiguration::new(
@@ -1139,6 +1186,7 @@ fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfigurati
         .with_transform_builder("ottl_transform", ottl_transform_config)
 }
 
+#[cfg(feature = "otlp")]
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
@@ -1209,9 +1257,11 @@ async fn add_otlp_pipeline_to_blueprint(
 }
 
 /// Destination that drops what the OTLP source sends it.
+#[cfg(feature = "otlp")]
 const OTLP_BLACKHOLE: &str = "otlp_out_blackhole";
 
 /// Transform that applies OTTL processing to OTLP traces before they join the shared trace pipeline.
+#[cfg(feature = "otlp")]
 const OTLP_TRACES_ENRICH: &str = "otlp_traces_enrich";
 
 /// Returns the topology edges, as `(output, component)` pairs, that connect the OTLP source for `routes`.
@@ -1221,6 +1271,7 @@ const OTLP_TRACES_ENRICH: &str = "otlp_traces_enrich";
 /// rates. OTLP logs go to `logs_input`, the component that logs enter the logs pipeline through. When no signal is
 /// internal, the source has no output path of its own, but a topology can't hold a component with no connections, so
 /// it connects to [`OTLP_BLACKHOLE`].
+#[cfg(feature = "otlp")]
 fn otlp_source_edges(routes: OtlpRoutes, logs_input: &'static str) -> Vec<(&'static str, &'static str)> {
     let edges = [
         (routes.metrics, "otlp_in.metrics", "metrics_enrich"),
@@ -1269,6 +1320,7 @@ mod tests {
     use saluki_core::data_model::event::metric::context::Context;
     use tower::ServiceExt as _;
 
+    #[cfg(feature = "otlp")]
     use super::*;
     use crate::dogstatsd_contexts::DogStatsDContextDumpAPIHandler;
 
@@ -1368,6 +1420,7 @@ mod tests {
         AggregateContextSnapshotEntry::for_test(Context::from_static_name(name), AggregateMetricType::Gauge)
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_source_edges_follow_the_routes() {
         use OtlpRoute::{Disabled, Internal, Proxied};
@@ -1413,6 +1466,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "otlp")]
     #[tokio::test]
     async fn otlp_source_edges_target_components_that_the_topology_builds() {
         use OtlpRoute::{Disabled, Internal, Proxied};

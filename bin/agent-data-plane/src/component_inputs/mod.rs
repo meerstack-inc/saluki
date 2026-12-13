@@ -7,32 +7,39 @@
 //! Neither the model types nor the component types are local to the binary, so the orphan rule forbids `From`
 //! implementations between them. Conversions are free functions.
 
+#[cfg(feature = "apm")]
 mod apm;
 mod datadog;
 mod dogstatsd;
 mod logs;
 mod otlp;
 mod static_tags;
+#[cfg(feature = "apm")]
 mod traces;
 
 use agent_data_plane_config::domains::dogstatsd::OriginTagCardinality as ModelOriginTagCardinality;
 use saluki_core::data_model::origin::OriginTagCardinality;
 
+#[cfg(feature = "apm")]
 pub(crate) use self::apm::apm_source_configuration;
-pub(crate) use self::datadog::{
-    datadog_metrics_configuration, forwarder_configuration, mrf_configuration, traces_forwarder_configuration,
-};
+#[cfg(feature = "apm")]
+pub(crate) use self::datadog::traces_forwarder_configuration;
+pub(crate) use self::datadog::{datadog_metrics_configuration, forwarder_configuration, mrf_configuration};
 pub(crate) use self::dogstatsd::{
     dogstatsd_mapper_profiles, metric_mirroring, metric_name_filter, tag_filter_entries, tag_value_allowlist,
 };
 pub(crate) use self::logs::{logs_processing_rules, logs_tag_filters};
+#[cfg(feature = "otlp")]
 pub(crate) use self::otlp::{
-    otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_proxy_destinations,
-    otlp_receiver, otlp_traces_settings,
+    otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_traces_settings,
 };
+pub(crate) use self::otlp::{otlp_proxy_destinations, otlp_receiver};
 pub(crate) use self::static_tags::resolve_static_tags;
+#[cfg(feature = "otlp")]
+pub(crate) use self::traces::ottl_error_mode;
+#[cfg(feature = "apm")]
 pub(crate) use self::traces::{
-    apm_stats_configuration, container_tags_buffer, obfuscation_configuration, ottl_error_mode, trace_configuration,
+    apm_stats_configuration, container_tags_buffer, obfuscation_configuration, trace_configuration,
     trace_sampler_configuration, trace_tag_replacer_configuration,
 };
 

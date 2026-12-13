@@ -80,6 +80,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
 /// Traces and APM stats are routed independently of everything else the data plane sends: they go to
 /// the trace intake and the additional endpoints configured for traces, and the metrics
 /// alternate intakes don't apply to them.
+#[cfg(feature = "apm")]
 pub(crate) fn traces_forwarder_configuration(shared: &SharedConfiguration) -> ForwarderConfiguration {
     let endpoints = &shared.endpoints;
 
@@ -403,6 +404,7 @@ mod tests {
         assert!(config.routing_targets.is_none());
     }
 
+    #[cfg(feature = "apm")]
     #[test]
     fn traces_forwarder_configuration_routes_traces_independently() {
         let shared = distinct_shared_configuration();
@@ -442,6 +444,7 @@ mod tests {
         assert_eq!(expected.min_tls_version, config.min_tls_version);
     }
 
+    #[cfg(feature = "apm")]
     #[test]
     fn traces_forwarder_configuration_can_skip_the_main_endpoint() {
         let mut shared = distinct_shared_configuration();
