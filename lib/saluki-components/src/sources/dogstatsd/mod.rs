@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use bytes::{Buf, BufMut};
 use bytesize::ByteSize;
 use saluki_common::{
+    hash::hash_single_fast,
     sync::{
         shutdown::ShutdownHandle,
         work_queue::{self, WorkQueueReceiver, WorkQueueSender},
@@ -1434,6 +1435,21 @@ fn origin_detection_error_for_telemetry(
     }
 }
 
+/// Returns the decoder pool key of a datagram.
+///
+/// The datagrams of one sender (a UDP socket address, or the process ID of a Unix socket peer) share a key, so one
+/// decoder handles them in the order they arrived, and a gauge sent twice in one bucket keeps the second value, as with
+/// the core Agent. Datagrams whose sender isn't known (a Unix datagram socket without process credentials) share the
+/// listener's key.
+fn datagram_key(peer_addr: &ConnectionAddress, listener_key: u64) -> u64 {
+    match peer_addr {
+        ConnectionAddress::SocketLike(addr) => hash_single_fast(addr),
+        ConnectionAddress::ProcessLike(identity) => identity
+            .credentials()
+            .map_or(listener_key, |credentials| hash_single_fast(credentials.pid)),
+    }
+}
+
 async fn drive_connectionless_stream(
     mut stream: Stream, mut datagram_sender: WorkQueueSender<QueuedDatagram>, listener_state: Arc<ListenerState>,
 ) {
@@ -1450,6 +1466,7 @@ async fn drive_connectionless_stream(
     };
 
     debug!(%listen_addr, "Datagram reader started.");
+    let listener_key = hash_single_fast(listen_addr.to_string());
 
     loop {
         let mut buffer = listener_state.next_buffer(None).await;
@@ -1461,12 +1478,13 @@ async fn drive_connectionless_stream(
             }
         };
 
+        let key = datagram_key(&received.peer_addr, listener_key);
         let queued = QueuedDatagram {
             listener: Arc::clone(&listener_state),
             buffer,
             received,
         };
-        if datagram_sender.send(queued).await.is_err() {
+        if datagram_sender.send_keyed(key, queued).await.is_err() {
             debug!(%listen_addr, "Failed to enqueue DogStatsD packet for decoding: receiver dropped.");
             break;
         }

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    DogStatsD decodes the datagrams of one sender in the order they arrived. A burst could spread over several
+    decoders, so two gauges for the same context sent back to back could be aggregated in the wrong order and the
+    earlier value reported.

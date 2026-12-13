@@ -116,6 +116,28 @@ impl<T> WorkQueueSender<T> {
         }
     }
 
+    /// Sends an item to the worker that `key` maps to.
+    ///
+    /// Items sent with the same key go to the same worker, so that worker sees them in the order they were sent. If
+    /// that worker has stopped, the next running worker takes its keys. If its queue is full, waits until it has room
+    /// rather than moving the item to another worker.
+    ///
+    /// # Errors
+    ///
+    /// If every worker has stopped, an error is returned with the item.
+    pub async fn send_keyed(&mut self, key: u64, mut item: T) -> Result<(), SendError<T>> {
+        let workers = self.senders.len();
+        let first = (key % workers as u64) as usize;
+        for offset in 0..workers {
+            let index = (first + offset) % workers;
+            match self.senders[index].send(item).await {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::SendError(returned)) => item = returned,
+            }
+        }
+        Err(SendError(item))
+    }
+
     /// Returns `true` if the given worker has stopped.
     fn is_stopped(&self, index: usize) -> bool {
         self.senders[index].is_closed()
@@ -251,6 +273,45 @@ mod tests {
             let start = worker * BACKLOG_THRESHOLD;
             assert_eq!(drain(receiver), (start..start + BACKLOG_THRESHOLD).collect::<Vec<_>>());
         }
+    }
+
+    #[tokio::test]
+    async fn keyed_items_stay_on_one_worker_in_order() {
+        let (mut sender, mut receivers) = bounded(workers(3), 64);
+
+        // Past the backlog threshold, `send` would move on to another worker; `send_keyed` does not.
+        let items = BACKLOG_THRESHOLD * 3;
+        for item in 0..items {
+            sender.send_keyed(7, item).await.unwrap();
+        }
+        assert_eq!(drain(&mut receivers[7 % 3]), (0..items).collect::<Vec<_>>());
+        assert!(receivers.iter().all(|receiver| receiver.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn keyed_items_wait_for_their_worker_instead_of_moving() {
+        let (mut sender, mut receivers) = bounded(workers(2), 2);
+
+        sender.send_keyed(0, 1).await.unwrap();
+        // The worker's queue is full, so the next item waits for it rather than going to the idle worker.
+        let mut blocked = Box::pin(sender.send_keyed(0, 2));
+        assert!(timeout(Duration::from_millis(50), blocked.as_mut()).await.is_err());
+        assert_eq!(receivers[0].recv().await, Some(1));
+        blocked.await.unwrap();
+        assert_eq!(drain(&mut receivers[0]), vec![2]);
+        assert!(receivers[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn keyed_items_move_on_from_a_stopped_worker() {
+        let (mut sender, mut receivers) = bounded(workers(2), 4);
+
+        drop(receivers.remove(0));
+        sender.send_keyed(0, 1).await.unwrap();
+        assert_eq!(drain(&mut receivers[0]), vec![1]);
+
+        drop(receivers.remove(0));
+        assert!(sender.send_keyed(0, 2).await.is_err());
     }
 
     #[tokio::test]
