@@ -19,7 +19,13 @@
 //! refreshers have no terminal condition at all and are therefore
 //! [`Brutal`][saluki_core::runtime::ShutdownStrategy::Brutal].
 //!
-//! How an endpoint loop settles its in-flight requests depends on
+//! Before that, an endpoint loop purges, as the Datadog Agent's forwarder does at stop: once its transaction channel
+//! closes, it keeps sending the transactions still in its high-priority queue, which are those never tried yet, such as
+//! the payloads of the final flush, and waits for the requests in flight, until both are empty or
+//! [`stop_timeout`][ForwarderConfiguration::stop_timeout] has passed. Transactions in the retry queue are not sent but
+//! flushed with the rest.
+//!
+//! How an endpoint loop then settles its in-flight requests depends on
 //! [`stop_wait_for_inflight`][ForwarderConfiguration::stop_wait_for_inflight]. When it is `true`, the loop waits for
 //! them to complete, which can take up to the request timeout. If the component's shutdown timeout elapses first, the
 //! loop is halted before it flushes, and nothing pending is persisted. When it is `false`, the loop aborts them and
@@ -68,6 +74,7 @@ use tokio::{
     select,
     sync::mpsc::{self, error::SendError},
     task::{JoinError, JoinSet},
+    time::sleep,
 };
 use tokio_util::sync::CancellationToken;
 use tower::{BoxError, Service, ServiceBuilder, ServiceExt as _};
@@ -1000,12 +1007,30 @@ async fn run_endpoint_io_loop<B>(
     let mut in_flight = JoinSet::new();
     in_flight_telemetry.record_in_flight_requests(&queue_domain, 0);
     let mut transaction_input_telemetry_by_endpoint = FastHashMap::<MetaString, TransactionInputTelemetry>::default();
+    // `closed` is set once the transactions channel closes, and `done` once nothing more is dispatched. Between the
+    // two, the purge sends what is left in the high-priority queue, bounded by `purge_deadline`. See the module
+    // documentation.
+    let mut closed = false;
     let mut done = false;
+    let purge_deadline = sleep(Duration::ZERO);
+    tokio::pin!(purge_deadline);
 
     loop {
+        if closed
+            && !done
+            && ((!pending_txns.has_high_priority() && in_flight.is_empty()) || config.stop_timeout.is_zero())
+        {
+            done = true;
+            debug!(
+                endpoint_url,
+                "Shutdown purge complete. Settling any in-flight requests..."
+            );
+            in_flight_shutdown.cancel();
+        }
+
         select! {
             // Try and drain the next transaction from our channel, and push it into the pending transactions queue.
-            maybe_txn = txns_rx.recv(), if !done => match maybe_txn {
+            maybe_txn = txns_rx.recv(), if !closed => match maybe_txn {
                 Some(txn) => {
                     // Endpoint targeting was checked before dispatch to this task. Filter by protocol before queuing.
                     let Some(txn) = prepare_metrics_transaction(txn, &configured_endpoint, &endpoint_v3_settings,
@@ -1027,18 +1052,19 @@ async fn run_endpoint_io_loop<B>(
                     }
                 },
                 None => {
-                    // Our transactions channel has been closed, so mark ourselves as done which will stop any further
-                    // transactions from being sent. In-flight transactions are either allowed to complete, or aborted
-                    // by the retry circuit breaker and then requeued as their tasks are joined below.
-                    done = true;
-                    debug!(endpoint_url, "Requests channel for endpoint I/O task complete. Settling any in-flight requests...");
-                    in_flight_shutdown.cancel();
+                    // Our transactions channel has been closed. New transactions still queued are purged first, as
+                    // the Datadog Agent's forwarder does, and the top of the loop then marks us as done, which stops
+                    // any further transactions from being sent. In-flight transactions are either allowed to complete,
+                    // or aborted by the retry circuit breaker and then requeued as their tasks are joined below.
+                    closed = true;
+                    purge_deadline.as_mut().reset(tokio::time::Instant::now() + config.stop_timeout);
+                    debug!(endpoint_url, "Requests channel for endpoint I/O task complete. Purging new transactions...");
                 }
             },
 
             // While we're not done and there are pending transactions, wait for the service to become ready and then
-            // next the next available pending transaction.
-            svc = service.ready(), if !done && !pending_txns.is_empty() => match svc {
+            // next the next available pending transaction. While purging, only new transactions are sent.
+            svc = service.ready(), if !done && (if closed { pending_txns.has_high_priority() } else { !pending_txns.is_empty() }) => match svc {
                 Ok(svc) => {
                     // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
                     let pending_txn = pending_txns.pop().await;
@@ -1085,6 +1111,13 @@ async fn run_endpoint_io_loop<B>(
                         unreachable!("should not get retry, open, or cancelled error when querying service for readiness")
                     },
                 }
+            },
+
+            // Stop purging once the shutdown grace period has passed.
+            _ = &mut purge_deadline, if closed && !done => {
+                done = true;
+                warn!(endpoint_url, stop_timeout = ?config.stop_timeout, "Timed out sending new transactions before stopping the forwarder.");
+                in_flight_shutdown.cancel();
             },
 
             // Drive any in-flight transactions to completion.
@@ -1375,6 +1408,11 @@ impl<T: Retryable> PendingTransactions<T> {
     /// This includes both the high-priority and low-priority queues.
     pub fn is_empty(&self) -> bool {
         self.high_priority.is_empty() && self.low_priority.is_empty()
+    }
+
+    /// Returns `true` if the high-priority queue holds any transaction.
+    pub fn has_high_priority(&self) -> bool {
+        !self.high_priority.is_empty()
     }
 
     /// Pushes a high-priority transaction into the queue.
@@ -3167,6 +3205,107 @@ mod tests {
             outcome.persisted.is_empty(),
             "the completed transaction should not have been persisted"
         );
+    }
+
+    #[tokio::test]
+    async fn forwarder_shutdown_purges_new_transactions_still_queued() {
+        // As the Datadog Agent's forwarder does at stop, transactions that were never tried are still sent when the
+        // forwarder shuts down, within `stop_timeout`, even though in-flight requests are not waited for otherwise.
+        // This is how the payloads of the final flush reach the intake.
+        let outcome = timeout(
+            Duration::from_secs(10),
+            shut_down_with_queued_transactions(3, Duration::from_millis(200), Duration::from_secs(5)),
+        )
+        .await
+        .expect("the purge should finish well before its deadline");
+
+        assert!(
+            outcome.result.is_ok(),
+            "the forwarder's tasks should have drained on their own: {:?}",
+            outcome.result
+        );
+        assert_eq!(outcome.answered, 3, "the endpoint should have answered every request");
+        assert!(outcome.persisted.is_empty(), "nothing should be left to persist");
+    }
+
+    #[tokio::test]
+    async fn forwarder_shutdown_purge_stops_at_stop_timeout() {
+        // An endpoint that never answers in time must not hold shutdown past `stop_timeout`: the request in flight is
+        // then aborted and, with the transaction that was still queued, persisted.
+        let outcome = timeout(
+            Duration::from_secs(10),
+            shut_down_with_queued_transactions(2, Duration::from_secs(60), Duration::from_secs(1)),
+        )
+        .await
+        .expect("the purge should stop at its deadline");
+
+        assert!(
+            outcome.result.is_ok(),
+            "the forwarder's tasks should have drained on their own: {:?}",
+            outcome.result
+        );
+        assert_eq!(outcome.answered, 0, "the endpoint should not have answered any request");
+        assert_eq!(
+            outcome.persisted.len(),
+            2,
+            "both transactions should have been persisted"
+        );
+    }
+
+    /// Shuts down a forwarder, with disk persistence enabled and a single request allowed in flight, after sending it
+    /// `count` transactions, once the endpoint, which answers `response_delay` after receiving a request, has received
+    /// the first one. In-flight requests are not waited for.
+    async fn shut_down_with_queued_transactions(
+        count: usize, response_delay: Duration, stop_timeout: Duration,
+    ) -> InFlightShutdownOutcome {
+        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+        let storage_path = temp_dir.path().to_path_buf();
+        let (server_url, counter, mut requests) =
+            start_recording_http_server_with_delay(vec![StatusCode::OK], response_delay).await;
+        let live = LiveForwarderConfiguration {
+            secrets_in_use: Live::new_fixed(false),
+            ..Default::default()
+        };
+        let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            config.endpoint_concurrency = 1;
+            config.request_timeout_secs = 120;
+            config.stop_wait_for_inflight = false;
+            config.stop_timeout = stop_timeout;
+            config.retry.storage_path = storage_path.clone();
+            config.retry.storage_max_size_bytes = 10 * 1024 * 1024;
+            config.retry.storage_max_disk_ratio = 1.0;
+        })
+        .await;
+        let [endpoint] = forwarder.endpoints.as_slice() else {
+            panic!("the forwarder should have a single endpoint");
+        };
+        let queue_id = generate_retry_queue_id(forwarder.io.context.clone(), endpoint.endpoint());
+
+        let supervisor = TestSupervisor::start_with_worker_timeout("test_forwarder", Duration::from_secs(30)).await;
+        supervisor.spawn_worker("forwarder", move |shutdown| async move {
+            let handle = forwarder.spawn();
+            for _ in 0..count {
+                handle
+                    .send_transaction(build_test_transaction())
+                    .await
+                    .expect("send should succeed");
+            }
+
+            shutdown.await;
+            handle.shutdown();
+        });
+        requests
+            .recv()
+            .await
+            .expect("the endpoint should receive the first request");
+
+        let result = supervisor.shutdown().await;
+
+        InFlightShutdownOutcome {
+            result,
+            answered: counter.load(Ordering::SeqCst),
+            persisted: read_persisted_transactions(&storage_path, &queue_id, 10 * 1024 * 1024).await,
+        }
     }
 
     struct InFlightShutdownOutcome {
