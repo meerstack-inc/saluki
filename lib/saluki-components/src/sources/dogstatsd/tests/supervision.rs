@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use saluki_core::{
     components::test_util::{ComponentControl, DriverOptions, NoInput, Outputs, PrebuiltSource, TestComponentDriver},
+    data_model::event::metric::MetricValues,
     runtime::{state::ResourceRegistry, NodeSnapshot, NodeState},
     support::SubsystemIdentifier,
     topology::EventsBuffer,
@@ -501,4 +502,49 @@ async fn assert_datagram_listener_receives(outputs: &mut Outputs<EventsBuffer>, 
         .and_then(|event| event.try_into_metric())
         .expect("the output should carry the metric");
     assert_eq!(metric.context().name(), "survivor");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_senders_datagrams_are_dispatched_in_the_order_it_sent_them() {
+    // A gauge sent twice in one bucket keeps the value sent last, so the decoders must not reorder the datagrams of one
+    // sender. A burst longer than the work queue's backlog threshold used to spread over every decoder, and two gauges
+    // for the same context sent back to back could come out of the source in either order.
+    let (source, listen_addr) = build_source().await;
+    let (control, mut outputs) = run_source(TestComponentDriver::options(), source).await;
+    let mut metrics = outputs.take_named_output("metrics");
+    control
+        .supervisor()
+        .wait_for_running_descendants(udp_descendant_count())
+        .await;
+
+    let client = UdpSocket::bind("127.0.0.1:0").await.expect("client should bind");
+    let sent: Vec<f64> = (0..64).map(f64::from).collect();
+    for value in &sent {
+        client
+            .send_to(format!("parity.gauge.last:{value}|g").as_bytes(), listen_addr)
+            .await
+            .expect("client should send");
+    }
+
+    let mut dispatched = Vec::new();
+    while dispatched.len() < sent.len() {
+        let buffer = timeout(RUN_TIMEOUT, metrics.next())
+            .await
+            .expect("every gauge should be dispatched")
+            .expect("the metrics output should stay open");
+        for event in buffer {
+            let metric = event.try_into_metric().expect("should be a metric");
+            match metric.values() {
+                MetricValues::Gauge(points) => dispatched.extend(points.into_iter().map(|(_, value)| value)),
+                other => panic!("expected a gauge, got {other:?}"),
+            }
+        }
+    }
+    assert_eq!(dispatched, sent);
+
+    control
+        .shutdown()
+        .await
+        .expect("every child should have stopped on its own");
 }
