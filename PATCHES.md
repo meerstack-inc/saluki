@@ -67,6 +67,10 @@ Agent puts them in the `api` group but does not write the field. Events may carr
 the encoder does not fill the arrival time into an event that has one, so the shutdown event keeps
 `"timestamp":0` as in the Agent.
 
+The `event_type` field (a 24-byte `MetaString`) grows `EventD` from 208 to 232 bytes, so the budget in
+saluki-core's `core_event_types_stay_within_size_budget` is 232. `Event` stays at 344 bytes: its
+largest variant is `Trace`.
+
 Upstream status: fork only. Upstream moved events to `events_batch` on purpose. The test
 intakes under `test/correctness` and `antithesis` still accept only `events_batch` and are not
 changed here.
@@ -138,6 +142,9 @@ socket registered there through a duplicated file descriptor. The threads are na
 `dsd-recv-udp` and `dsd-recv-udgram` (Linux keeps 15 bytes of a thread name). Connection-oriented
 streams are unchanged. The handler stays a child of the listener's supervisor. Keeping one sender's
 datagrams in order across 1.10's decoder pool is patch 10.
+
+The thread is the purpose of this patch, so `sources/dogstatsd/receive_runtime.rs` is on the allowlist
+of the architecture test `only_allowlisted_lib_files_spawn_os_threads`.
 
 Upstream status: candidate for upstream.
 
