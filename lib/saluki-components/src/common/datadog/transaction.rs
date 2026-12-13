@@ -8,6 +8,7 @@ use bytes::{Buf, Bytes};
 use http::Request;
 use http_body::{Body, Frame};
 use pin_project::pin_project;
+use saluki_core::data_model::delivery::DeliveryTokens;
 use saluki_io::net::util::retry::{EventContainer, Retryable};
 use serde::{ser::SerializeSeq as _, Deserialize, Serialize, Serializer};
 
@@ -197,6 +198,12 @@ pub struct Metadata {
     /// Correlation metadata linking V2 sketch requests to their sampled V3 shadows.
     #[serde(skip)]
     pub(crate) sketch_shadow: Option<SketchShadowMetadata>,
+
+    /// Delivery acknowledgement of the events in this transaction, released once the intake has answered.
+    ///
+    /// Not saved to disk: a transaction persisted to the retry queue's disk storage counts as delivered.
+    #[serde(skip)]
+    pub deliveries: Option<DeliveryTokens>,
 }
 
 impl Metadata {
@@ -208,6 +215,7 @@ impl Metadata {
             payload_info: None,
             metrics_routing_targets: None,
             sketch_shadow: None,
+            deliveries: None,
         }
     }
 }

@@ -269,7 +269,8 @@ mod tests {
         // explicitly empty one. Both stay well below `Event`, which is sized by its largest variant.
         assert_size_budget!(EventD, 208);
         assert_size_budget!(ServiceCheck, 168);
-        assert_size_budget!(Log, 216);
+        // `Log` carries an optional delivery token (one pointer).
+        assert_size_budget!(Log, 224);
         assert_size_budget!(Trace, 344);
         assert_size_budget!(TraceStats, 32);
         assert_size_budget!(Opaque, 56);

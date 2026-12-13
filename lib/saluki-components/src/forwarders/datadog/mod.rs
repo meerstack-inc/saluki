@@ -7,7 +7,10 @@ use saluki_common::sync::live::Live;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr};
 use saluki_core::{
     components::{forwarders::*, BuildContext},
-    data_model::payload::{PayloadMetadata, PayloadType},
+    data_model::{
+        delivery::DeliveryTokens,
+        payload::{PayloadMetadata, PayloadType},
+    },
     observability::ComponentMetricsExt as _,
 };
 use saluki_error::{ErrorContext as _, GenericError};
@@ -263,6 +266,7 @@ fn transaction_metadata_from_payload_metadata(payload_meta: &PayloadMetadata) ->
     }
     transaction_meta.payload_info = payload_meta.get::<MetricsPayloadInfo>().copied();
     transaction_meta.metrics_routing_targets = payload_meta.get::<Arc<MetricsRoutingTargets>>().cloned();
+    transaction_meta.deliveries = payload_meta.get::<DeliveryTokens>().cloned();
     transaction_meta
 }
 

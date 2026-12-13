@@ -1302,6 +1302,9 @@ async fn process_http_response(
         telemetry.track_successful_transaction(&metadata, body_size, domain);
     } else {
         telemetry.track_permanently_failed_transaction(&metadata, Some(status), domain);
+        if let Some(deliveries) = &metadata.deliveries {
+            deliveries.mark_failed();
+        }
 
         match response.into_body().collect().await {
             Ok(body) => {

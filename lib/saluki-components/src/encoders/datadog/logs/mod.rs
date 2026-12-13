@@ -8,6 +8,7 @@ use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{encoders::*, BuildContext},
     data_model::{
+        delivery::{DeliveryToken, DeliveryTokens},
         event::{log::Log, Event, EventType},
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
         tags::Tag,
@@ -176,6 +177,7 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
         Ok(DatadogLogs {
             request_builder,
             telemetry,
+            pending_deliveries: Vec::new(),
         })
     }
 }
@@ -195,18 +197,32 @@ impl MemoryBounds for DatadogLogsConfiguration {
 pub struct DatadogLogs {
     request_builder: RequestBuilder<LogsEndpointEncoder>,
     telemetry: ComponentTelemetry,
+    /// Delivery tokens of the logs encoded since the last flush, one per batch (consecutive logs of a batch share it).
+    pending_deliveries: Vec<DeliveryToken>,
 }
 
 #[async_trait]
 impl IncrementalEncoder for DatadogLogs {
     async fn process_event(&mut self, event: Event) -> Result<ProcessResult, GenericError> {
-        let log: Log = match event {
+        let mut log: Log = match event {
             Event::Log(log) => log,
             _ => return Ok(ProcessResult::Continue),
         };
+        let delivery = log.take_delivery();
         match self.request_builder.encode(log).await {
-            Ok(None) => Ok(ProcessResult::Continue),
-            Ok(Some(log)) => Ok(ProcessResult::FlushRequired(Event::Log(log))),
+            Ok(None) => {
+                if let Some(token) = delivery {
+                    if !self.pending_deliveries.last().is_some_and(|last| last.same_batch(&token)) {
+                        self.pending_deliveries.push(token);
+                    }
+                }
+                Ok(ProcessResult::Continue)
+            }
+            Ok(Some(mut log)) => {
+                // Not encoded yet: the log comes back after the flush, so it keeps its token.
+                log.set_delivery(delivery);
+                Ok(ProcessResult::FlushRequired(Event::Log(log)))
+            }
             Err(e) => {
                 if e.is_recoverable() {
                     warn!(error = %e, "Failed to encode Datadog log due to recoverable error. Continuing...");
@@ -226,10 +242,16 @@ impl IncrementalEncoder for DatadogLogs {
         let pending_events = self.request_builder.pending_inputs();
 
         let maybe_requests = self.request_builder.flush().await;
+        // Every request of this flush holds the tokens of all its logs: a batch counts as delivered only once all of
+        // them have been delivered.
+        let deliveries = DeliveryTokens::new(mem::take(&mut self.pending_deliveries));
         for maybe_request in maybe_requests {
             match maybe_request {
                 Ok((events, _data_points, _uncompressed_len, request)) => {
-                    let payload_meta = PayloadMetadata::from_event_count(events);
+                    let mut payload_meta = PayloadMetadata::from_event_count(events);
+                    if !deliveries.is_empty() {
+                        payload_meta.set(deliveries.clone());
+                    }
                     let http_payload = HttpPayload::new(payload_meta, request);
                     let payload = Payload::Http(http_payload);
                     dispatcher
@@ -238,7 +260,10 @@ impl IncrementalEncoder for DatadogLogs {
                         .map_err(|source| FlushError::new(dispatched_events, source))?;
                     dispatched_events += events;
                 }
-                Err(e) => error!(error = %e, "Failed to build Datadog logs payload. Continuing..."),
+                Err(e) => {
+                    deliveries.mark_failed();
+                    error!(error = %e, "Failed to build Datadog logs payload. Continuing...");
+                }
             }
         }
 

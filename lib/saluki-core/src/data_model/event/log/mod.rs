@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use serde_json::Value as JsonValue;
 use stringtheory::MetaString;
 
-use crate::data_model::tags::TagSet;
+use crate::data_model::{delivery::DeliveryToken, tags::TagSet};
 
 /// A log event.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +29,8 @@ pub struct Log {
     tags: TagSet,
     /// Additional properties of the log.
     additional_properties: HashMap<MetaString, JsonValue>,
+    /// Delivery acknowledgement of the batch this log belongs to, if its source waits for one.
+    delivery: Option<DeliveryToken>,
 }
 
 impl Log {
@@ -43,6 +45,7 @@ impl Log {
             service: MetaString::empty(),
             tags: TagSet::default(),
             additional_properties: HashMap::new(),
+            delivery: None,
         }
     }
 
@@ -99,6 +102,24 @@ impl Log {
     ) -> Self {
         self.additional_properties = additional_properties.into().unwrap_or_default();
         self
+    }
+
+    /// Sets the delivery acknowledgement of the batch this log belongs to.
+    pub fn with_delivery(mut self, delivery: impl Into<Option<DeliveryToken>>) -> Self {
+        self.delivery = delivery.into();
+        self
+    }
+
+    /// Removes and returns the delivery acknowledgement of this log, if any.
+    ///
+    /// Encoders take the token when they write the log into a payload, and keep it with the payload.
+    pub fn take_delivery(&mut self) -> Option<DeliveryToken> {
+        self.delivery.take()
+    }
+
+    /// Puts back a delivery acknowledgement taken with [`take_delivery`](Self::take_delivery).
+    pub fn set_delivery(&mut self, delivery: Option<DeliveryToken>) {
+        self.delivery = delivery;
     }
 
     /// Returns the message string slice.
