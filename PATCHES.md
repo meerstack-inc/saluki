@@ -25,6 +25,7 @@ release. The policy:
 | 5 | `meer/embed` | https://github.com/meerstack-inc/saluki/pull/6 | Fork only |
 | 6 | `meer/series-origin` | https://github.com/meerstack-inc/saluki/pull/7 | Candidate for upstream |
 | 7 | `meer/udp-recv-thread` | https://github.com/meerstack-inc/saluki/pull/8 | Candidate for upstream |
+| 8 | `meer/forwarder-purge` | https://github.com/meerstack-inc/saluki/pull/9 | Candidate for upstream |
 
 ### 1. DogStatsD series carry the 10 s bucket interval
 
@@ -50,7 +51,10 @@ Change: the events encoder buffers up to 100 events per flush and writes one `/i
 payload. If the payload is too large, it splits the batch in halves. The forwarder maps `/intake/`
 to the endpoint name `intake`. ADP gives the encoder the host name for `internalHostname`. The
 DogStatsD source no longer sets `source_type_name = "api"` on events without an `s:` field: the
-Agent puts them in the `api` group but does not write the field.
+Agent puts them in the `api` group but does not write the field. Events may carry the Agent's
+`event_type` (written last, only when set), which the Agent Startup and Agent Shutdown events use;
+the encoder does not fill the arrival time into an event that has one, so the shutdown event keeps
+`"timestamp":0` as in the Agent.
 
 Upstream status: fork only. Upstream moved events to `events_batch` on purpose. The test
 intakes under `test/correctness` and `antithesis` still accept only `events_batch` and are not
@@ -117,6 +121,20 @@ Change: each connectionless stream runs on a current-thread runtime on its own t
 socket registered there through a duplicated file descriptor. Connection-oriented streams are
 unchanged. The handler stays a child of the listener's supervisor. One receive task per socket
 keeps the per-sender order of datagrams.
+
+Upstream status: candidate for upstream.
+
+### 8. The forwarder sends what is still queued when it stops
+
+Why: at stop, the Agent's forwarder keeps sending the transactions never tried yet, for up to
+`forwarder_stop_timeout` (2 s by default). ADP stopped dispatching as soon as an endpoint's
+transaction channel closed, so the payloads of the final flush were dropped unless disk persistence
+was enabled. DogStatsD's final `datadog.dogstatsd.running` series never reached the intake.
+
+Change: `ForwarderConfiguration::stop_timeout` comes from `forwarder_stop_timeout`. Once the channel
+closes, an endpoint loop keeps dispatching its high-priority queue and waits for the requests in
+flight, until both are empty or the timeout passes; then it settles in-flight requests and flushes
+as before. Retry-queue transactions are not sent then. A zero timeout keeps the old behaviour.
 
 Upstream status: candidate for upstream.
 
