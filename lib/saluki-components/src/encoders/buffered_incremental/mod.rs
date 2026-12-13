@@ -307,6 +307,7 @@ mod tests {
             compressor_kind: "zstd".to_string(),
             zstd_level: 3,
             log_payloads: false,
+            internal_hostname: "agent-host".into(),
         }
         .build(context)
         .await
