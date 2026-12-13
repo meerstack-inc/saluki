@@ -217,6 +217,13 @@ pub struct ForwarderConfiguration {
     /// they are persisted along with the other pending transactions.
     pub stop_wait_for_inflight: bool,
 
+    /// How long new transactions still queued at shutdown may keep being sent.
+    ///
+    /// This is the Datadog Agent's `forwarder_stop_timeout`. When the forwarder stops, the transactions in the
+    /// high-priority queue (those never tried yet, such as the payloads of the final flush) are still sent, and the
+    /// requests they make are awaited, until the queue is empty or this much time has passed. Zero disables it.
+    pub stop_timeout: Duration,
+
     /// V3 API configuration for per-endpoint V3 support.
     ///
     /// This is shared with the metrics encoder and used by the I/O layer to filter payloads based on
