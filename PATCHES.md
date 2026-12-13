@@ -138,9 +138,10 @@ with its socket registered there through a duplicated file descriptor. The handl
 the listener's supervisor. Keeping one sender's datagrams in order across 1.10's decoder pool is
 patch 10.
 
-Unix datagram sockets stay on the shared runtime (branch `meer-1.10/recv-thread-udp-only`; pull
-request 13 gave them a thread too). At a steady 100k values/s they lost nothing without the thread,
-and it cost 25-30 MiB of RSS. Bursts over Unix datagram have not been measured without the thread.
+Unix datagram sockets stay on the shared runtime (pull request 23, branch
+`meer-1.10/recv-thread-udp-only`; pull request 13 gave them a thread too). At a steady 100k values/s
+they lost nothing without the thread, and it cost 25-30 MiB of RSS. Pull request 23 holds the burst
+check that must pass before it merges.
 
 Upstream status: candidate for upstream.
 
