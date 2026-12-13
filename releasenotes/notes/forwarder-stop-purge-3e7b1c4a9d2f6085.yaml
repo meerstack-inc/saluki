@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    The Datadog forwarder now sends the transactions still queued when it stops, such as the payloads of the final
+    flush, and waits for their requests, for up to ``forwarder_stop_timeout`` (2 seconds by default), as the Datadog
+    Agent's forwarder does. Before, they were dropped unless disk persistence was enabled.
