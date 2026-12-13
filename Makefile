@@ -693,6 +693,10 @@ build-adp-host: ## Builds the agent-data-plane binary for the current host (Carg
 		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
 		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane
 
+.PHONY: build-adp-meer
+build-adp-meer: ## Builds the agent-data-plane binary for the current host with the MeerStack profile (meer-release)
+	@$(MAKE) --no-print-directory build-adp-host BUILD_PROFILE=meer-release
+
 .PHONY: build-adp-aix
 build-adp-aix: BUILD_PROFILE ?= aix-optimized-release
 build-adp-aix: ## Builds a release agent-data-plane binary natively on AIX (optimized settings without LTO)
