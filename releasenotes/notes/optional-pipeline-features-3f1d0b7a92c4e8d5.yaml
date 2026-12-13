@@ -1,0 +1,6 @@
+features:
+  - |
+    Agent Data Plane has three Cargo features, ``otlp``, ``apm`` and ``checks-ipc``, all on by default. A build
+    with ``--no-default-features`` (for example a DogStatsD-only binary) leaves out the OTLP ingest, APM/trace and
+    checks IPC pipelines. Such a build treats a pipeline it leaves out as disabled: when the configuration enables
+    one, it logs an error and runs without it, and it builds no pipeline that only that one needs.

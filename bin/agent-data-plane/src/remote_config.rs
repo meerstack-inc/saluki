@@ -106,7 +106,8 @@ impl RemoteConfigSubscriptions {
     }
 }
 
-#[cfg(test)]
+// The cases need the APM and OTLP trace pipelines; a build without them subscribes to no product.
+#[cfg(all(test, feature = "otlp", feature = "apm"))]
 mod tests {
     use agent_data_plane_config::SalukiConfiguration;
 

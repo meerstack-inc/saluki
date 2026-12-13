@@ -3,15 +3,21 @@
 #[cfg(unix)]
 use std::path::PathBuf;
 
-use agent_data_plane_config::domains::{otlp, traces::ApmFeature};
+use agent_data_plane_config::domains::otlp;
+#[cfg(feature = "otlp")]
+use agent_data_plane_config::domains::traces::ApmFeature;
+#[cfg(feature = "otlp")]
 use saluki_components::sources::{
-    ContainerTagPromotion, CorsConfiguration, CumulativeMonotonicMode, GrpcTransport, HistogramMode,
-    InitialCumulativeMonotonicValue, OtlpContextSettings, OtlpDebugVerbosity, OtlpGrpcReceiver, OtlpHttpReceiver,
-    OtlpKeepalive, OtlpLogsSettings, OtlpMetricsSettings, OtlpProxyDestinations, OtlpReceiver, OtlpReceiverTls,
-    OtlpTracesSettings, ProxyDestination, SummaryMode,
+    ContainerTagPromotion, CumulativeMonotonicMode, HistogramMode, InitialCumulativeMonotonicValue,
+    OtlpContextSettings, OtlpDebugVerbosity, OtlpLogsSettings, OtlpMetricsSettings, OtlpTracesSettings, SummaryMode,
+};
+use saluki_components::sources::{
+    CorsConfiguration, GrpcTransport, OtlpGrpcReceiver, OtlpHttpReceiver, OtlpKeepalive, OtlpProxyDestinations,
+    OtlpReceiver, OtlpReceiverTls, ProxyDestination,
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 
+#[cfg(feature = "otlp")]
 use super::origin_tag_cardinality;
 
 /// Builds the OTLP receiver settings.
@@ -108,6 +114,7 @@ fn proxy_destination(address: &str, unix: bool, key: &str) -> Result<ProxyDestin
 }
 
 /// Builds the OTLP logs translation settings.
+#[cfg(feature = "otlp")]
 pub(crate) fn otlp_logs_settings(logs: &otlp::Logs) -> OtlpLogsSettings {
     OtlpLogsSettings {
         tags_as_ddtags: logs.tags_as_ddtags,
@@ -115,6 +122,7 @@ pub(crate) fn otlp_logs_settings(logs: &otlp::Logs) -> OtlpLogsSettings {
 }
 
 /// Builds the OTLP trace translation settings from the OTLP trace settings and the APM features.
+#[cfg(feature = "otlp")]
 pub(crate) fn otlp_traces_settings(traces: &otlp::Traces, features: &[ApmFeature]) -> OtlpTracesSettings {
     OtlpTracesSettings {
         string_interner_size: traces.string_interner_size,
@@ -136,6 +144,7 @@ pub(crate) fn otlp_traces_settings(traces: &otlp::Traces, features: &[ApmFeature
 }
 
 /// Builds the OTLP metrics translation settings.
+#[cfg(feature = "otlp")]
 pub(crate) fn otlp_metrics_settings(metrics: &otlp::Metrics) -> OtlpMetricsSettings {
     OtlpMetricsSettings {
         tag_cardinality: origin_tag_cardinality(metrics.tag_cardinality),
@@ -166,6 +175,7 @@ pub(crate) fn otlp_metrics_settings(metrics: &otlp::Metrics) -> OtlpMetricsSetti
 }
 
 /// Builds the OTLP context resolver settings.
+#[cfg(feature = "otlp")]
 pub(crate) fn otlp_context_settings(contexts: &otlp::Contexts) -> OtlpContextSettings {
     OtlpContextSettings {
         allow_context_heap_allocs: contexts.allow_context_heap_allocs,
@@ -176,6 +186,7 @@ pub(crate) fn otlp_context_settings(contexts: &otlp::Contexts) -> OtlpContextSet
 }
 
 /// Builds the verbosity of the OTLP debug logging.
+#[cfg(feature = "otlp")]
 pub(crate) fn otlp_debug_verbosity(debug: &otlp::DebugOutput) -> OtlpDebugVerbosity {
     match debug.verbosity {
         otlp::DebugVerbosity::None => OtlpDebugVerbosity::None,
@@ -195,10 +206,15 @@ fn receiver_tls(tls: &otlp::Tls) -> OtlpReceiverTls {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "otlp")]
     use std::collections::HashMap;
-    use std::{num::NonZeroUsize, time::Duration};
+    #[cfg(feature = "otlp")]
+    use std::num::NonZeroUsize;
+    use std::time::Duration;
 
+    #[cfg(feature = "otlp")]
     use agent_data_plane_config::domains::dogstatsd::OriginTagCardinality as ModelOriginTagCardinality;
+    #[cfg(feature = "otlp")]
     use saluki_core::data_model::origin::OriginTagCardinality;
 
     use super::*;
@@ -414,6 +430,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_traces_settings_come_from_resolved_configuration() {
         let traces = otlp::Traces {
@@ -445,6 +462,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_traces_settings_take_each_disable_feature_from_its_apm_feature() {
         let traces = otlp::Traces::default();
@@ -472,6 +490,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_metrics_settings_come_from_resolved_configuration() {
         let metrics = otlp::Metrics {
@@ -508,6 +527,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_metrics_enums_map_every_variant() {
         let settings = |metrics: otlp::Metrics| otlp_metrics_settings(&metrics);
@@ -569,6 +589,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_context_settings_come_from_resolved_configuration() {
         let contexts = otlp::Contexts {
@@ -589,6 +610,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn otlp_debug_verbosity_comes_from_resolved_configuration() {
         for (configured, expected) in [

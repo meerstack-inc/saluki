@@ -9,7 +9,13 @@ repository = { workspace = true }
 workspace = true
 
 [features]
-default = []
+default = ["otlp", "apm", "checks-ipc"]
+# OTLP ingest (metrics, logs, traces). OTLP traces join the APM trace pipeline.
+otlp = ["apm"]
+# APM: the trace intake, the trace pipeline and its forwarder.
+apm = []
+# Checks run by the Agent's check runner, received over IPC.
+checks-ipc = []
 fips = ["saluki-app/tls-fips", "saluki-components/fips"]
 antithesis = ["saluki-antithesis/antithesis", "dep:antithesis-instrumentation"]
 

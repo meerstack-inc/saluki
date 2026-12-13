@@ -22,6 +22,7 @@ use saluki_components::{
 use stringtheory::MetaString;
 use tracing::warn;
 
+#[cfg(feature = "otlp")]
 use crate::components::ottl::ErrorMode;
 
 /// Builds the trace encoder settings, without a default hostname or workload provider.
@@ -224,6 +225,7 @@ fn sql_obfuscation_mode(configured: traces::SqlObfuscationMode, sqllexer: bool) 
 }
 
 /// Maps the configured OTTL error mode onto the processors' error mode.
+#[cfg(feature = "otlp")]
 pub(crate) fn ottl_error_mode(mode: traces::OttlErrorMode) -> ErrorMode {
     match mode {
         traces::OttlErrorMode::Ignore => ErrorMode::Ignore,
@@ -662,6 +664,7 @@ mod tests {
         assert_eq!(unspecified, mode(traces::SqlObfuscationMode::Legacy, false));
     }
 
+    #[cfg(feature = "otlp")]
     #[test]
     fn ottl_error_mode_maps_every_variant() {
         for (configured, expected) in [
