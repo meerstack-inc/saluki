@@ -14,8 +14,7 @@ use tracing::warn;
 
 use super::{
     endpoint::{EndpointConfiguration, MetricsEndpoint},
-    metric_has_emittable_values, metric_tags, series_interval_secs, sketch_has_emittable_values, v1,
-    SeriesResources,
+    metric_has_emittable_values, metric_tags, series_interval_secs, sketch_has_emittable_values, v1, SeriesResources,
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
@@ -302,28 +301,20 @@ fn encode_series_metric(
         write_resource(output_stream, scratch_buf, resource_type, resource_name)?;
     }
 
-    // Write the origin metadata, if it exists.
-    if let Some(origin) = metric.metadata().origin() {
-        match origin {
-            MetricOrigin::SourceType(source_type) => {
-                output_stream.write_string(constants::SERIES_SOURCE_TYPE_NAME_FIELD_NUMBER, source_type.as_ref())?;
-            }
-            MetricOrigin::OriginMetadata {
-                product,
-                subproduct,
-                product_detail,
-            } => {
-                write_origin_metadata(
-                    output_stream,
-                    scratch_buf,
-                    constants::SERIES_METADATA_FIELD_NUMBER,
-                    *product,
-                    *subproduct,
-                    *product_detail,
-                )?;
-            }
-        }
+    // Write the source type name, if any, and the origin metadata. Like the Datadog Agent, write origin metadata for
+    // every series.
+    if let Some(MetricOrigin::SourceType(source_type)) = metric.metadata().origin() {
+        output_stream.write_string(constants::SERIES_SOURCE_TYPE_NAME_FIELD_NUMBER, source_type.as_ref())?;
     }
+    let (product, subproduct, product_detail) = MetricOrigin::agent_origin_metadata(metric.metadata().origin());
+    write_origin_metadata(
+        output_stream,
+        scratch_buf,
+        constants::SERIES_METADATA_FIELD_NUMBER,
+        product,
+        subproduct,
+        product_detail,
+    )?;
 
     // Now write out our metric type, points, and interval (if applicable).
     let (metric_type, points, maybe_interval) = match metric.values() {
@@ -1036,6 +1027,74 @@ mod tests {
             let series =
                 datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
             assert_eq!(series.interval, expected_interval, "{}", metric.context().name());
+        }
+    }
+
+    #[test]
+    fn encodes_agent_origin_metadata_on_every_series() {
+        // The Agent writes origin metadata on every series. Series without a metric source, which ADP describes with a
+        // source type, get the Agent product, and metrics the Agent samples itself get a 10 second interval.
+        let cases = [
+            (
+                Metric::from_parts(
+                    Context::from_static_parts("dsd.gauge", &[]),
+                    MetricValues::gauge(1.0),
+                    MetricMetadata::default().with_origin(MetricOrigin::dogstatsd()),
+                ),
+                (10, 10, 0),
+                "",
+                10,
+            ),
+            (
+                Metric::from_parts(
+                    Context::from_static_parts("datadog.dogstatsd.started", &[]),
+                    MetricValues::counter(1.0),
+                    MetricMetadata::default().with_origin(MetricOrigin::agent_time_sampler()),
+                ),
+                (10, 0, 0),
+                "",
+                10,
+            ),
+            (
+                Metric::from_parts(
+                    Context::from_static_parts("datadog.dogstatsd.running", &[]),
+                    MetricValues::gauge(1.0),
+                    MetricMetadata::default().with_origin(MetricOrigin::SourceType("System".into())),
+                ),
+                (10, 0, 0),
+                "System",
+                0,
+            ),
+            (Metric::gauge("other.gauge", 1.0), (10, 0, 0), "", 0),
+        ];
+
+        for (metric, (product, category, service), source_type_name, interval) in cases {
+            let host_tags = SharedTagSet::default();
+            let mut scratch_buf = Vec::new();
+            let mut tags_deduplicator = ReusableDeduplicator::new();
+            let mut payload = Vec::new();
+            {
+                let mut writer = CodedOutputStream::vec(&mut payload);
+                encode_series_metric(
+                    &metric,
+                    &host_tags,
+                    &mut writer,
+                    &mut scratch_buf,
+                    &mut tags_deduplicator,
+                )
+                .expect("series should encode");
+                writer.flush().expect("payload should flush");
+            }
+
+            let series =
+                datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+            let name = metric.context().name();
+            let origin = &series.metadata.origin;
+            assert_eq!(origin.origin_product, product, "{}", name);
+            assert_eq!(origin.origin_category, category, "{}", name);
+            assert_eq!(origin.origin_service, service, "{}", name);
+            assert_eq!(series.source_type_name, source_type_name, "{}", name);
+            assert_eq!(series.interval, interval, "{}", name);
         }
     }
 
