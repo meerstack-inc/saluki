@@ -323,6 +323,13 @@ overflow-checks = false
 lto = "fat"
 codegen-units = 1
 
+[profile.meer-release]
+# MeerStack builds. `optimized-release` optimized for size and stripped: on 1.10.0 aarch64 the stripped binary is
+# 16.0 MB instead of 24.0 MB, and CPU and RSS in DogStatsD load tests stay within run-to-run noise.
+inherits = "optimized-release"
+opt-level = "s"
+strip = true
+
 [profile.aix-optimized-release]
 inherits = "optimized-release"
 # IBM Open SDK for Rust 1.92 on AIX fails LTO during final linking with `Can't find section .ipa`,
