@@ -149,6 +149,17 @@ impl<T> SubleasedSocket<T> {
     }
 }
 
+impl<T> SubleasedSocket<T> {
+    /// Replaces the socket with another one, keeping the sublease.
+    fn with_socket<U>(self, socket: U) -> SubleasedSocket<U> {
+        let Self { socket: _, _sublease } = self;
+        SubleasedSocket {
+            socket: Arc::new(socket),
+            _sublease,
+        }
+    }
+}
+
 impl<T> Deref for SubleasedSocket<T> {
     type Target = T;
 
@@ -171,6 +182,20 @@ enum Connectionless {
 }
 
 impl Connectionless {
+    fn into_current_runtime(self) -> io::Result<Self> {
+        match self {
+            Self::Udp(inner) => {
+                let duplicate: std::net::UdpSocket = socket2::SockRef::from(&*inner).try_clone()?.into();
+                Ok(Self::Udp(inner.with_socket(UdpSocket::from_std(duplicate)?)))
+            }
+            #[cfg(unix)]
+            Self::Unixgram(inner) => {
+                let duplicate: std::os::unix::net::UnixDatagram = socket2::SockRef::from(&*inner).try_clone()?.into();
+                Ok(Self::Unixgram(inner.with_socket(UnixDatagram::from_std(duplicate)?)))
+            }
+        }
+    }
+
     async fn receive<B: BufMut>(&mut self, buf: &mut B) -> io::Result<(usize, ConnectionAddress)> {
         match self {
             Self::Udp(inner) => inner.recv_buf_from(buf).await.map(|(n, addr)| (n, addr.into())),
@@ -212,6 +237,34 @@ impl Stream {
     /// Returns `true` if the stream is connectionless.
     pub fn is_connectionless(&self) -> bool {
         matches!(self.inner, StreamInner::Connectionless { .. })
+    }
+
+    /// Moves a connectionless stream onto the I/O driver of the current Tokio runtime.
+    ///
+    /// A connectionless socket is bound once and shared with the listener that yielded it, so it is registered with
+    /// the I/O driver of the runtime that bound it. A reader on another runtime would only learn of new datagrams when
+    /// that runtime gets around to polling its driver, which a busy runtime may not do for milliseconds. This method
+    /// duplicates the socket's file descriptor and registers the duplicate with the current runtime instead. The
+    /// sublease, if any, moves to the returned stream.
+    ///
+    /// Connection-oriented streams are returned unchanged.
+    ///
+    /// # Errors
+    ///
+    /// If the socket can't be duplicated or registered with the current runtime, an error is returned.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside of a Tokio runtime.
+    pub fn into_current_runtime(self) -> io::Result<Self> {
+        match self.inner {
+            StreamInner::Connectionless { socket } => Ok(Self {
+                inner: StreamInner::Connectionless {
+                    socket: socket.into_current_runtime()?,
+                },
+            }),
+            inner @ StreamInner::Connection { .. } => Ok(Self { inner }),
+        }
     }
 
     /// Receives data from the stream.
@@ -323,5 +376,104 @@ impl From<NamedPipeServer> for Stream {
                 socket: Connection::NamedPipe(stream),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Builds a runtime that is never driven after `f` returns, so nothing registered with it ever hears of readiness.
+    fn bind_on_idle_runtime(addr: SocketAddr) -> (tokio::runtime::Runtime, Stream, SocketAddr) {
+        let idle = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let socket = idle.block_on(UdpSocket::bind(addr)).unwrap();
+        let local_addr = socket.local_addr().unwrap();
+        (idle, Stream::from(socket), local_addr)
+    }
+
+    #[test]
+    fn connectionless_stream_moved_to_current_runtime_receives() {
+        let (idle, stream, local_addr) = bind_on_idle_runtime("127.0.0.1:0".parse().unwrap());
+        let reader = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let received = reader.block_on(async move {
+            let mut stream = stream.into_current_runtime().unwrap();
+            let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            sender.send_to(b"abc:1|c", local_addr).unwrap();
+
+            let mut buf = Vec::with_capacity(64);
+            let (n, _) = tokio::time::timeout(Duration::from_secs(5), stream.receive(&mut buf))
+                .await
+                .expect("moved stream must receive without its original runtime being driven")
+                .unwrap();
+            buf.truncate(n);
+            buf
+        });
+        assert_eq!(received, b"abc:1|c");
+        idle.shutdown_background();
+    }
+
+    #[test]
+    fn connectionless_stream_left_on_idle_runtime_does_not_receive() {
+        // The counterpart of the test above: without the move, readiness goes to the idle runtime's driver and the
+        // reader never wakes. This is what makes the move necessary.
+        let (idle, mut stream, local_addr) = bind_on_idle_runtime("127.0.0.1:0".parse().unwrap());
+        let reader = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let timed_out = reader.block_on(async move {
+            let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            sender.send_to(b"abc:1|c", local_addr).unwrap();
+
+            let mut buf = Vec::with_capacity(64);
+            tokio::time::timeout(Duration::from_millis(200), stream.receive(&mut buf))
+                .await
+                .is_err()
+        });
+        assert!(timed_out);
+        idle.shutdown_background();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unixgram_stream_moved_to_current_runtime_receives() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dsd.sock");
+        let idle = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let socket = idle.block_on(async { UnixDatagram::bind(&path) }).unwrap();
+        let stream = Stream::from(socket);
+        let reader = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let received = reader.block_on(async move {
+            let mut stream = stream.into_current_runtime().unwrap();
+            let sender = std::os::unix::net::UnixDatagram::unbound().unwrap();
+            sender.send_to(b"abc:1|c", &path).unwrap();
+
+            let mut buf = Vec::with_capacity(64);
+            let (n, _) = tokio::time::timeout(Duration::from_secs(5), stream.receive(&mut buf))
+                .await
+                .expect("moved stream must receive without its original runtime being driven")
+                .unwrap();
+            buf.truncate(n);
+            buf
+        });
+        assert_eq!(received, b"abc:1|c");
+        idle.shutdown_background();
     }
 }
