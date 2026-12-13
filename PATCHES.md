@@ -67,6 +67,10 @@ Agent puts them in the `api` group but does not write the field. Events may carr
 the encoder does not fill the arrival time into an event that has one, so the shutdown event keeps
 `"timestamp":0` as in the Agent.
 
+The `event_type` field (a 24-byte `MetaString`) grows `EventD` from 208 to 232 bytes, so the budget in
+saluki-core's `core_event_types_stay_within_size_budget` is 232. `Event` stays at 344 bytes: its
+largest variant is `Trace`.
+
 Upstream status: fork only. Upstream moved events to `events_batch` on purpose. The test
 intakes under `test/correctness` and `antithesis` still accept only `events_batch` and are not
 changed here.
@@ -143,6 +147,9 @@ Unix datagram sockets stay on the shared runtime (pull request 23, branch
 they lost nothing without the thread, and it cost 25-30 MiB of RSS. Pull request 23 holds the burst
 check that must pass before it merges.
 
+The thread is the purpose of this patch, so `sources/dogstatsd/receive_runtime.rs` is on the allowlist
+of the architecture test `only_allowlisted_lib_files_spawn_os_threads`.
+
 Upstream status: candidate for upstream.
 
 ### 8. The forwarder sends what is still queued when it stops
@@ -183,6 +190,12 @@ sender: the socket address for UDP, the PID for Unix datagrams with credentials,
 listener otherwise. Different senders still spread over the decoders.
 
 Upstream status: candidate for upstream.
+
+## CI
+
+`.github/workflows/meer-ci.yml` and `ci/meer/` are ours: upstream's compile and test CI runs in
+Datadog's GitLab. Carry them over when a new base branch is created. The repository is public, so
+this CI runs only on GitHub-hosted runners, with a read-only token and no secrets.
 
 ## Base history
 
