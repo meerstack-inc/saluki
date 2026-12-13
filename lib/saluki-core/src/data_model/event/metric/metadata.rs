@@ -5,6 +5,7 @@ use stringtheory::MetaString;
 const ORIGIN_PRODUCT_AGENT: u32 = 10;
 const ORIGIN_SUBPRODUCT_DOGSTATSD: u32 = 10;
 const ORIGIN_SUBPRODUCT_INTEGRATION: u32 = 11;
+const ORIGIN_SUBPRODUCT_NONE: u32 = 0;
 const ORIGIN_PRODUCT_DETAIL_NONE: u32 = 0;
 
 /// Metric metadata.
@@ -162,6 +163,48 @@ impl MetricOrigin {
     /// Returns `true` if the origin of the metric is DogStatsD.
     pub fn is_dogstatsd(&self) -> bool {
         matches!(self, Self::OriginMetadata { subproduct, .. } if *subproduct == ORIGIN_SUBPRODUCT_DOGSTATSD)
+    }
+
+    /// Creates a `MetricOrigin` for a metric that the Agent's aggregator samples itself, without a metric source.
+    ///
+    /// The Datadog Agent reports such metrics, like `datadog.dogstatsd.started`, with the Agent product and no
+    /// subproduct, and flushes them through its DogStatsD time sampler.
+    pub fn agent_time_sampler() -> Self {
+        Self::OriginMetadata {
+            product: ORIGIN_PRODUCT_AGENT,
+            subproduct: ORIGIN_SUBPRODUCT_NONE,
+            product_detail: ORIGIN_PRODUCT_DETAIL_NONE,
+        }
+    }
+
+    /// Returns `true` if the Datadog Agent flushes metrics of this origin through its DogStatsD time sampler.
+    ///
+    /// That covers metrics received through DogStatsD and metrics that the Agent samples itself without a source.
+    pub fn is_time_sampled(&self) -> bool {
+        matches!(
+            self,
+            Self::OriginMetadata { product, subproduct, .. }
+                if *product == ORIGIN_PRODUCT_AGENT
+                    && (*subproduct == ORIGIN_SUBPRODUCT_DOGSTATSD || *subproduct == ORIGIN_SUBPRODUCT_NONE)
+        )
+    }
+
+    /// The origin metadata, as `(product, subproduct, product detail)`, that the Datadog Agent writes for a metric of
+    /// this origin.
+    ///
+    /// The Agent writes origin metadata on every series and sketch. A metric without a metric source, which ADP
+    /// describes with a source type, gets the Agent product and no subproduct or detail.
+    pub fn agent_origin_metadata(origin: Option<&Self>) -> (u32, u32, u32) {
+        match origin {
+            Some(Self::OriginMetadata {
+                product,
+                subproduct,
+                product_detail,
+            }) => (*product, *subproduct, *product_detail),
+            Some(Self::SourceType(_)) | None => {
+                (ORIGIN_PRODUCT_AGENT, ORIGIN_SUBPRODUCT_NONE, ORIGIN_PRODUCT_DETAIL_NONE)
+            }
+        }
     }
 }
 
