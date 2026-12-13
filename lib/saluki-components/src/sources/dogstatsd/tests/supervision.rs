@@ -227,10 +227,17 @@ async fn source_does_not_finish_until_the_decoders_have_drained() {
         .expect("client should send");
     tokio::time::sleep(BACKPRESSURE_SETTLE).await;
 
+    control.signal_shutdown();
+
+    // The UDP stream handler runs on a receive thread of its own, so it stops in real time. Wait for it, and for
+    // everything else that stops at once, before pausing the clock: a paused clock would otherwise run past the
+    // handler's shutdown timeout while this runtime is idle. What keeps running is the source and the decoder
+    // blocked mid-dispatch.
+    control.supervisor().wait_for_running_descendants(2).await;
+
     // From here on, the test does not wait on the socket. Thus, it can pause the clock, and the hold below then
     // takes no real time.
     tokio::time::pause();
-    control.signal_shutdown();
 
     // The body of the source already returned. But the source still waits for its blocked decoder, and its
     // supervisor also waits. Without the drain, the source and the supervisor finish at this point. If the
