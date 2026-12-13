@@ -267,7 +267,10 @@ mod tests {
         assert_size_budget!(super::metric::MetricMetadata, 48);
         // `EventD` and `ServiceCheck` store their hostname as `Option<MetaString>` to tell an unset hostname from an
         // explicitly empty one. Both stay well below `Event`, which is sized by its largest variant.
-        assert_size_budget!(EventD, 208);
+        //
+        // `EventD` also stores the Agent's event type (a 24-byte `MetaString`). It is free text in the Agent, so it can't
+        // be an enum, and boxing it would still leave `EventD` over its previous budget of 208 bytes.
+        assert_size_budget!(EventD, 232);
         assert_size_budget!(ServiceCheck, 168);
         assert_size_budget!(Log, 216);
         assert_size_budget!(Trace, 344);

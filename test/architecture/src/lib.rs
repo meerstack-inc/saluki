@@ -375,6 +375,10 @@ mod tests {
         let lib = root.join("lib");
         let allowed = BTreeSet::from([
             Path::new("lib/saluki-common/src/time.rs"),
+            // One named thread for each datagram socket. The receive loop must not wait behind decoders and the
+            // aggregator on the shared runtime, or the kernel drops datagrams when the receive buffer overflows. The
+            // thread's lifetime is bounded by the stream handler, a supervised child of the listener.
+            Path::new("lib/saluki-components/src/sources/dogstatsd/receive_runtime.rs"),
             Path::new("lib/saluki-components/src/sources/dogstatsd/replay/writer.rs"),
             Path::new("lib/saluki-core/src/accounting/limiter.rs"),
             Path::new("lib/saluki-core/src/runtime/dedicated.rs"),
