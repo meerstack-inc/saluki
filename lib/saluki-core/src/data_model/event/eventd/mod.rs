@@ -133,6 +133,8 @@ pub struct EventD {
     priority: Option<Priority>,
     #[serde(skip_serializing_if = "MetaString::is_empty")]
     source_type_name: MetaString,
+    #[serde(skip_serializing_if = "MetaString::is_empty")]
+    event_type: MetaString,
     alert_type: Option<AlertType>,
     tags: TagSet,
     origin_tags: TagSet,
@@ -177,6 +179,18 @@ impl EventD {
             None
         } else {
             Some(&self.source_type_name)
+        }
+    }
+
+    /// Returns the event type of the event.
+    ///
+    /// The Datadog Agent sets an event type only on the events it emits itself, such as `Agent Startup`. Events
+    /// received through DogStatsD have none.
+    pub fn event_type(&self) -> Option<&str> {
+        if self.event_type.is_empty() {
+            None
+        } else {
+            Some(&self.event_type)
         }
     }
 
@@ -291,6 +305,14 @@ impl EventD {
         };
     }
 
+    /// Set the event type of the event.
+    ///
+    /// This variant is specifically for use in builder-style APIs.
+    pub fn with_event_type(mut self, event_type: impl Into<Option<MetaString>>) -> Self {
+        self.event_type = event_type.into().unwrap_or_default();
+        self
+    }
+
     /// Set the alert type of the event.
     ///
     /// This variant is specifically for use in builder-style APIs.
@@ -337,6 +359,7 @@ impl EventD {
             aggregation_key: MetaString::empty(),
             priority: Some(Priority::Normal),
             source_type_name: MetaString::empty(),
+            event_type: MetaString::empty(),
             alert_type: Some(AlertType::Info),
             tags: TagSet::default(),
             origin_tags: TagSet::default(),

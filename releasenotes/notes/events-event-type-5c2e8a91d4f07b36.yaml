@@ -1,0 +1,5 @@
+---
+enhancements:
+  - |
+    Events can carry an event type, and the Datadog events encoder writes it as ``event_type`` after
+    ``source_type_name``, as the Datadog Agent does for its own events such as ``Agent Startup``.
