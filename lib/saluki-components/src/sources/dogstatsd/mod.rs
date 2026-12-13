@@ -94,7 +94,7 @@ pub use self::origin::OriginEnrichmentConfiguration;
 use self::origin::{origin_from_packet, DogStatsDOriginTagResolver, ProcessOrigin};
 
 mod receive_runtime;
-use self::receive_runtime::{thread_name as receive_thread_name, ReceiveRuntime};
+use self::receive_runtime::{receives_on_own_thread, ReceiveRuntime};
 
 mod resolver;
 use self::resolver::ContextResolvers;
@@ -1369,23 +1369,16 @@ async fn process_listener(
                     let handler_state = Arc::clone(&listener_state);
                     let handler_datagram_sender = datagram_sender.clone();
 
-                    // A connectionless stream is the only reader of its socket for the life of the listener, and a
-                    // burst it does not drain in time is lost. Give it a thread of its own. See `receive_runtime`.
-                    let receive_runtime = if stream.is_connectionless() {
-                        match ReceiveRuntime::start(receive_thread_name(listen_addr.listener_type())) {
-                            Ok(receive_runtime) => Some(receive_runtime),
-                            Err(e) => {
-                                warn!(
-                                    %listen_addr,
-                                    error = %e,
-                                    "Failed to start a dedicated receive thread. Receiving on the shared runtime."
-                                );
-                                None
-                            }
-                        }
-                    } else {
+                    // A UDP stream is the only reader of its socket for the life of the listener, and a burst it does
+                    // not drain in time is lost. Give it a thread of its own. See `receive_runtime`.
+                    let receive_runtime = ReceiveRuntime::start_for(listen_addr).unwrap_or_else(|e| {
+                        warn!(
+                            %listen_addr,
+                            error = %e,
+                            "Failed to start a dedicated receive thread. Receiving on the shared runtime."
+                        );
                         None
-                    };
+                    });
                     let receive_handle = receive_runtime.as_ref().map(|rt| rt.handle().clone());
 
                     let handler = runtime::worker_with_shutdown(task_name, move |shutdown| async move {
@@ -1455,15 +1448,17 @@ async fn drive_connectionless_stream(
 ) {
     let listen_addr = &listener_state.listen_addr;
 
-    // The socket was registered with the runtime that bound it. Wake on readiness from the runtime this loop runs on
-    // instead, so that a busy shared runtime can't delay it.
-    stream = match stream.into_current_runtime() {
-        Ok(stream) => stream,
-        Err(e) => {
-            error!(%listen_addr, error = %e, "Failed to register the datagram socket with the receive runtime.");
-            return;
-        }
-    };
+    // The socket was registered with the runtime that bound it. A loop on a receive thread wakes on readiness from its
+    // own runtime instead, so that a busy shared runtime can't delay it.
+    if receives_on_own_thread(listen_addr) {
+        stream = match stream.into_current_runtime() {
+            Ok(stream) => stream,
+            Err(e) => {
+                error!(%listen_addr, error = %e, "Failed to register the datagram socket with the receive runtime.");
+                return;
+            }
+        };
+    }
 
     debug!(%listen_addr, "Datagram reader started.");
     let listener_key = hash_single_fast(listen_addr.to_string());

@@ -1,7 +1,7 @@
 ---
 fixes:
   - |
-    DogStatsD now receives on each UDP and Unix datagram socket from a dedicated thread, named ``dsd-recv-udp``
-    or ``dsd-recv-udgram``, instead of from the shared runtime. A busy pipeline (decoding, aggregation, flushes)
-    no longer delays the receive loop, so bursts of datagrams overflow the socket receive buffer less often and
-    fewer are dropped by the kernel. Stream sockets (TCP, Unix stream) still receive on the shared runtime.
+    DogStatsD now receives on each UDP socket from a dedicated thread, named ``dsd-recv-udp``, instead of from the
+    shared runtime. A busy pipeline (decoding, aggregation, flushes) no longer delays the receive loop, so bursts of
+    datagrams overflow the socket receive buffer less often and fewer are dropped by the kernel. Unix sockets and TCP
+    still receive on the shared runtime.
