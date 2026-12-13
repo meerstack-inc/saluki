@@ -1,0 +1,102 @@
+# MeerStack's compile and test CI for this fork (upstream's runs in Datadog's GitLab).
+#
+# This repository is public, so every job runs on GitHub-hosted runners, with a read-only token and no
+# secrets: never on MeerStack's self-hosted runners. Pull requests from forks are skipped.
+#
+# - Pull request: format, clippy and tests of the crates it touches and of their dependents.
+# - Push to meer/** and nightly: the whole workspace, plus doctests and property tests. GitHub runs
+#   `schedule` only from the default branch.
+name: Meer CI
+
+on:
+  pull_request:
+    branches: ["meer/**"]
+  push:
+    branches: ["meer/**"]
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meer-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_NET_RETRY: "5"
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Set up Rust, protoc and nextest
+        run: ci/meer/setup.sh
+      - name: Select the crates
+        id: crates
+        run: |
+          python3 -m unittest discover -s ci/meer
+          args=--workspace
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # HEAD is the merge commit: its first parent is the base branch.
+            cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files.txt"
+            args=$(python3 ci/meer/affected.py "$RUNNER_TEMP/metadata.json" < "$RUNNER_TEMP/files.txt")
+          fi
+          echo "args=$args" | tee -a "$GITHUB_OUTPUT"
+      - name: Format
+        run: |
+          nightly=$(sed -n 's/^export RUST_NIGHTLY_VERSION ?= //p' Makefile)
+          rustup toolchain install "$nightly" --profile minimal --component rustfmt --no-self-update
+          cargo "+$nightly" fmt -- --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.crates.outputs.args != ''
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Clippy
+        if: steps.crates.outputs.args != ''
+        env:
+          ARGS: ${{ steps.crates.outputs.args }}
+        run: |
+          read -ra args <<< "$ARGS"
+          cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
+      # The same selection as upstream's `make test`.
+      - name: Test
+        if: steps.crates.outputs.args != ''
+        env:
+          ARGS: ${{ steps.crates.outputs.args }}
+        run: |
+          read -ra args <<< "$ARGS"
+          cargo nextest run --locked "${args[@]}" --lib --bins --tests --no-fail-fast --no-tests=pass \
+            -E 'not test(/property_test_*/)'
+
+  full:
+    name: doctests and property tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust, protoc and nextest
+        run: ci/meer/setup.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The same selections as upstream's `make test-docs` and `make test-property`.
+      - name: Doctests
+        run: cargo test --locked --workspace --exclude containerd-protos --exclude datadog-protos --exclude otlp-protos --doc
+      - name: Property tests
+        run: |
+          targets=$(./ci/tooling/property-test-targets.sh)
+          read -ra args <<< "$(tr '\n' ' ' <<< "$targets")"
+          cargo nextest run --locked --no-fail-fast --release "${args[@]}" -E 'test(/property_test_*/)'

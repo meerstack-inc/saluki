@@ -180,6 +180,12 @@ listener otherwise. Different senders still spread over the decoders.
 
 Upstream status: candidate for upstream.
 
+## CI
+
+`.github/workflows/meer-ci.yml` and `ci/meer/` are ours: upstream's compile and test CI runs in
+Datadog's GitLab. Carry them over when a new base branch is created. The repository is public, so
+this CI runs only on GitHub-hosted runners, with a read-only token and no secrets.
+
 ## Base history
 
 - `meer/1.9.3` (upstream tag `1.9.3`, `92f58552341e6d0a5a369f00733969983142915d`): the first base.
