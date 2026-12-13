@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    ``agent-data-plane`` is now also a library. A binary can embed the data plane by calling
+    ``agent_data_plane::run`` with its own arguments, and can add its own components to the primary topology by
+    registering a topology extension with ``agent_data_plane::extension::register_topology_extension`` first.
+    The ``agent-data-plane`` binary is unchanged.

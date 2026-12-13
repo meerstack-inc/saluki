@@ -1,8 +1,12 @@
-//! Agent Data Plane binary.
+//! Agent Data Plane.
+//!
+//! The `agent-data-plane` binary is a thin wrapper around [`main`]. Other binaries can embed the data plane by calling
+//! [`run`] with their own arguments, after registering topology extensions with
+//! [`extension::register_topology_extension`].
 
 #![deny(warnings)]
 #![deny(missing_docs)]
-use std::{path::Path, time::Instant};
+use std::{ffi::OsString, path::Path, time::Instant};
 
 use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
 // Pull in the Antithesis coverage-instrumentation runtime shim only when
@@ -36,15 +40,14 @@ mod remote_config;
 
 pub(crate) mod state;
 
-#[cfg(all(any(target_os = "linux", target_os = "aix"), not(system_allocator)))]
+// The binary installs the global allocator. Unit tests of this library have no binary, and some of them observe
+// allocations through the tracking allocator, so install it for them here.
+#[cfg(test)]
 #[global_allocator]
-static ALLOC: saluki_common::resource_tracking::TrackingAllocator<tikv_jemallocator::Jemalloc> =
-    saluki_common::resource_tracking::TrackingAllocator::new(tikv_jemallocator::Jemalloc);
-
-#[cfg(any(not(any(target_os = "linux", target_os = "aix")), system_allocator))]
-#[global_allocator]
-static ALLOC: saluki_common::resource_tracking::TrackingAllocator<std::alloc::System> =
+static TEST_ALLOC: saluki_common::resource_tracking::TrackingAllocator<std::alloc::System> =
     saluki_common::resource_tracking::TrackingAllocator::new(std::alloc::System);
+
+pub mod extension;
 
 /// Identity of this application.
 ///
@@ -55,8 +58,27 @@ const APP_DETAILS: AppDetails = saluki_metadata::declare_app_details!(
     identifier = "adp",
 );
 
-fn main() -> Result<(), GenericError> {
+/// Runs the data plane with the arguments of the current process.
+///
+/// This is the whole `agent-data-plane` binary.
+pub fn main() -> Result<(), GenericError> {
+    run(std::env::args_os())
+}
+
+/// Runs the data plane with the given arguments.
+///
+/// The first argument is the program name, as in [`std::env::args_os`]. The rest are parsed as the
+/// `agent-data-plane` command line. This builds the primary runtime, so it must not be called from within one.
+///
+/// The global allocator is chosen by the binary: ADP's resource tracking reports allocations only when the binary
+/// installs `saluki_common::resource_tracking::TrackingAllocator`, as the `agent-data-plane` binary does.
+pub fn run<I>(args: I) -> Result<(), GenericError>
+where
+    I: IntoIterator,
+    I::Item: Into<OsString>,
+{
     let started = Instant::now();
+    let cli = parse_cli(args)?;
 
     // Register who we are before anything else, so that everything from here on -- including code that runs before
     // bootstrap -- reports this application rather than an unknown one.
@@ -74,12 +96,49 @@ fn main() -> Result<(), GenericError> {
         .enable_all()
         .build()
         .error_context("Failed to build the primary runtime.")?
-        .block_on(async_main(started))
+        .block_on(async_main(cli, started))
 }
 
-async fn async_main(started: Instant) -> Result<(), GenericError> {
-    let cli: Cli = argh::from_env();
+/// Parses the command line the way `argh::from_env` does, exiting for `--help` and for invalid arguments.
+fn parse_cli<I>(args: I) -> Result<Cli, GenericError>
+where
+    I: IntoIterator,
+    I::Item: Into<OsString>,
+{
+    let args = args
+        .into_iter()
+        .map(|arg| {
+            arg.into()
+                .into_string()
+                .map_err(|arg| generic_error!("Argument is not valid UTF-8: {}", arg.to_string_lossy()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (program, rest) = args
+        .split_first()
+        .ok_or_else(|| generic_error!("Missing program name in the arguments."))?;
+    let command = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program.as_str());
+    let rest = rest.iter().map(String::as_str).collect::<Vec<_>>();
+    match <Cli as argh::FromArgs>::from_args(&[command], &rest) {
+        Ok(cli) => Ok(cli),
+        Err(early_exit) => {
+            std::process::exit(match early_exit.status {
+                Ok(()) => {
+                    println!("{}", early_exit.output);
+                    0
+                }
+                Err(()) => {
+                    eprintln!("{}\nRun {} --help for more information.", early_exit.output, command);
+                    1
+                }
+            });
+        }
+    }
+}
 
+async fn async_main(cli: Cli, started: Instant) -> Result<(), GenericError> {
     // Print version and exit early without requiring config.
     if let Action::Version(v) = &cli.action {
         handle_version_command(v.json).await;
