@@ -161,8 +161,10 @@ impl IncrementalEncoder for DatadogEvents {
             return Ok(ProcessResult::FlushRequired(Event::EventD(eventd)));
         }
 
-        // Like the Datadog Agent's aggregator, give an event without a timestamp the time at which it arrives.
-        if eventd.timestamp().is_none() {
+        // Like the Datadog Agent's aggregator, give an event without a timestamp the time at which it arrives. The
+        // Agent's own events, which carry an event type, keep their timestamp even when they have none: the Agent sends
+        // its `Agent Shutdown` event straight to the intake, past the aggregator, with a zero timestamp.
+        if eventd.timestamp().is_none() && eventd.event_type().is_none() {
             eventd.set_timestamp(unix_now_secs());
         }
 
@@ -406,6 +408,11 @@ fn write_event(
         write_json_string(buf, source_type_name)?;
     }
 
+    if let Some(event_type) = eventd.event_type() {
+        buf.extend_from_slice(br#","event_type":"#);
+        write_json_string(buf, event_type)?;
+    }
+
     buf.push(b'}');
 
     Ok(())
@@ -476,6 +483,29 @@ mod tests {
     }
 
     #[test]
+    fn agent_lifecycle_events_carry_their_event_type_last() {
+        // The Agent's own events, such as `Agent Startup`, have an event type and no priority or alert type. The
+        // Agent writes `event_type` after `source_type_name`.
+        let events = [EventD::new("Agent Startup", "Version 7.87.0")
+            .with_timestamp(1_700_000_000u64)
+            .with_priority(None)
+            .with_alert_type(None)
+            .with_hostname(MetaString::from_static("host-a"))
+            .with_source_type_name(MetaString::from_static("System"))
+            .with_event_type(MetaString::from_static("Agent Startup"))];
+
+        let expected = concat!(
+            r#"{"apiKey":"","events":{"System":["#,
+            r#"{"msg_title":"Agent Startup","msg_text":"Version 7.87.0","timestamp":1700000000,"host":"host-a","source_type_name":"System","event_type":"Agent Startup"}"#,
+            r#"]},"internalHostname":"host-a"}"#,
+        );
+        let mut buf = Vec::new();
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        write_events_payload(&events, "host-a", &mut buf, &mut tags_deduplicator).expect("payload should encode");
+        assert_eq!(expected, String::from_utf8(buf).expect("payload should be UTF-8"));
+    }
+
+    #[test]
     fn payload_sorts_and_deduplicates_tags_across_origin_tags() {
         // Event tags and origin tags are chained then deduplicated, so an overlapping tag is written only once.
         let events = [EventD::new("dedup", "body")
@@ -542,5 +572,29 @@ mod tests {
         assert_eq!(MAX_EVENTS_PER_PAYLOAD, metadata.event_count());
         assert_eq!("/intake/", request.uri().path());
         assert_eq!("application/json", request.headers()[http::header::CONTENT_TYPE]);
+    }
+
+    #[tokio::test]
+    async fn only_events_without_an_event_type_get_the_arrival_time() {
+        let mut encoder = DatadogEventsConfiguration {
+            max_payload_size: 4 * 1024 * 1024,
+            max_uncompressed_payload_size: 4 * 1024 * 1024,
+            compressor_kind: "zstd".to_string(),
+            zstd_level: 3,
+            log_payloads: false,
+            internal_hostname: MetaString::from_static("agent-host"),
+        }
+        .build(BuildContext::test_encoder("events_timestamps"))
+        .await
+        .expect("events encoder should build");
+
+        let plain = EventD::new("plain", "text");
+        let shutdown = EventD::new("Agent Shutdown", "text").with_event_type(MetaString::from_static("Agent Shutdown"));
+        for event in [plain, shutdown] {
+            encoder.process_event(Event::EventD(event)).await.unwrap();
+        }
+
+        assert!(encoder.pending_events[0].timestamp().is_some());
+        assert_eq!(None, encoder.pending_events[1].timestamp());
     }
 }
