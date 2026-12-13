@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    Every series and sketch is now sent with origin metadata, like the Datadog Agent. Metrics without
+    a metric source, including those that carry a source type name, get the Agent origin (product 10,
+    no category or service). Previously these were sent without origin metadata.
+features:
+  - |
+    Added ``MetricOrigin::agent_time_sampler`` for metrics that the Agent samples itself, such as
+    ``datadog.dogstatsd.started``. Counts, gauges and sets with this origin are sent with a 10 second
+    interval, like DogStatsD metrics.
