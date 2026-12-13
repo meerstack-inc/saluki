@@ -280,7 +280,30 @@ async fn create_topology(
         .await?;
     }
 
+    // Binaries that embed ADP add their own components last, so that they can connect to ours.
+    if crate::extension::has_topology_extensions() {
+        add_topology_extensions(&mut blueprint, config_system, env_provider, &dp).await?;
+    }
+
     Ok((blueprint, dogstatsd_api))
+}
+
+async fn add_topology_extensions(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
+    env_provider: &RemoteAgentEnvironmentProvider, dp: &DataPlaneConfiguration<'_>,
+) -> Result<(), GenericError> {
+    let extension_context = crate::extension::ExtensionContext {
+        config: config_system.config(),
+        hostname: env_provider
+            .host()
+            .get_hostname()
+            .await
+            .error_context("Failed to get hostname for topology extensions.")?
+            .into(),
+        standalone_mode: dp.standalone_mode(),
+        dogstatsd_enabled: dp.dogstatsd_enabled(),
+    };
+    crate::extension::apply_topology_extensions(blueprint, &extension_context)
 }
 
 const LIVENESS_METRICS_DESTINATION: &str = "metrics_enrich";
