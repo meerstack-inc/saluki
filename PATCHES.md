@@ -126,18 +126,21 @@ interval.
 
 Upstream status: candidate for upstream.
 
-### 7. DogStatsD datagrams are received on a dedicated thread
+### 7. DogStatsD UDP datagrams are received on a dedicated thread
 
-Why: the UDP and Unix datagram receive task shared the main runtime with the decoders, the
+Why: the UDP receive task shared the main runtime with the decoders, the
 aggregator and the encoders. At 2 vCPUs a long poll elsewhere, such as an aggregator flush, kept
 it from running for 20-85 ms, and the kernel receive buffer overflowed: at 500k values/s over
 UDP, about 1,650 datagrams were dropped in 30 s, while the workers had idle time.
 
-Change: each connectionless stream runs on a current-thread runtime on its own thread, with its
-socket registered there through a duplicated file descriptor. The threads are named
-`dsd-recv-udp` and `dsd-recv-udgram` (Linux keeps 15 bytes of a thread name). Connection-oriented
-streams are unchanged. The handler stays a child of the listener's supervisor. Keeping one sender's
-datagrams in order across 1.10's decoder pool is patch 10.
+Change: each UDP stream runs on a current-thread runtime on its own thread, named `dsd-recv-udp`,
+with its socket registered there through a duplicated file descriptor. The handler stays a child of
+the listener's supervisor. Keeping one sender's datagrams in order across 1.10's decoder pool is
+patch 10.
+
+Unix datagram sockets stay on the shared runtime (branch `meer-1.10/recv-thread-udp-only`; pull
+request 13 gave them a thread too). At a steady 100k values/s they lost nothing without the thread,
+and it cost 25-30 MiB of RSS. Bursts over Unix datagram have not been measured without the thread.
 
 Upstream status: candidate for upstream.
 

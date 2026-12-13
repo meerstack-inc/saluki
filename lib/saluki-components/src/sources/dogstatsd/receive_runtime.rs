@@ -1,26 +1,30 @@
-//! A runtime of its own for the receive loop of a connectionless socket.
+//! A runtime of its own for the receive loop of a UDP socket.
 //!
-//! The receive loop of a UDP or Unix datagram socket does little work per datagram, but it must run as soon as
-//! datagrams arrive: the socket receive buffer is all that absorbs a burst, and the kernel drops whatever does not fit
-//! in it. On the shared runtime, a woken receive loop waits in a run queue behind decoders and the aggregator, which
-//! can hold a worker for milliseconds (and, while flushing many contexts, for far longer). Senders that write a burst
-//! faster than that overflow the buffer. On a thread of its own, the receive loop is scheduled by the operating system
-//! as soon as it is woken, and drains the socket while the rest of the pipeline is busy.
+//! The receive loop of a UDP socket does little work per datagram, but it must run as soon as datagrams arrive: the
+//! socket receive buffer is all that absorbs a burst, and the kernel drops whatever does not fit in it. On the shared
+//! runtime, a woken receive loop waits in a run queue behind decoders and the aggregator, which can hold a worker for
+//! milliseconds (and, while flushing many contexts, for far longer). Senders that write a burst faster than that
+//! overflow the buffer. On a thread of its own, the receive loop is scheduled by the operating system as soon as it is
+//! woken, and drains the socket while the rest of the pipeline is busy.
+//!
+//! A Unix datagram socket does not get a thread. The kernel never drops a datagram queued on one: when the receive queue
+//! is full, the send blocks, or fails in the sender if the sender does not block. The thread costs memory, so a Unix
+//! datagram socket is received on the shared runtime, like the connection-oriented streams.
 
 use std::{io, thread};
 
+use saluki_io::net::ListenAddress;
 use tokio::{runtime::Handle, sync::oneshot};
 
-/// Returns the name of the receive thread for a listener of the given type, as given by `ListenAddress::listener_type`.
+/// The name of the receive thread of a UDP listener.
 ///
-/// Linux keeps at most 15 bytes of a thread name, and tools such as `top` and `perf` show the name it keeps, so every
-/// name fits in 15 bytes.
-pub(super) fn thread_name(listener_type: &str) -> &'static str {
-    match listener_type {
-        "udp" => "dsd-recv-udp",
-        "unixgram" => "dsd-recv-udgram",
-        _ => "dsd-recv",
-    }
+/// Linux keeps at most 15 bytes of a thread name, and tools such as `top` and `perf` show the name it keeps, so it fits
+/// in 15 bytes.
+const UDP_THREAD_NAME: &str = "dsd-recv-udp";
+
+/// Returns `true` if the receive loop of a listener on the given address runs on a thread of its own.
+pub(super) const fn receives_on_own_thread(listen_addr: &ListenAddress) -> bool {
+    matches!(listen_addr, ListenAddress::Udp(_))
 }
 
 /// A single-threaded Tokio runtime driven by a dedicated OS thread.
@@ -34,12 +38,27 @@ pub(super) struct ReceiveRuntime {
 }
 
 impl ReceiveRuntime {
+    /// Starts the runtime for the receive loop of a listener on the given address.
+    ///
+    /// Returns `None` if the listener receives on the shared runtime.
+    ///
+    /// # Errors
+    ///
+    /// If the runtime can't be built or the thread can't be spawned, an error is returned.
+    pub(super) fn start_for(listen_addr: &ListenAddress) -> io::Result<Option<Self>> {
+        if receives_on_own_thread(listen_addr) {
+            Self::start(UDP_THREAD_NAME).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Starts a runtime on a new thread with the given name.
     ///
     /// # Errors
     ///
     /// If the runtime can't be built or the thread can't be spawned, an error is returned.
-    pub(super) fn start(thread_name: &str) -> io::Result<Self> {
+    fn start(thread_name: &str) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let handle = runtime.handle().clone();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
@@ -65,11 +84,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thread_names_fit_in_a_linux_thread_name() {
-        let names = ["udp", "unixgram", "tcp"].map(thread_name);
-        assert_eq!(names, ["dsd-recv-udp", "dsd-recv-udgram", "dsd-recv"]);
-        for name in names {
-            assert!(name.len() <= 15, "{name} is longer than 15 bytes");
+    fn thread_name_fits_in_a_linux_thread_name() {
+        assert!(UDP_THREAD_NAME.len() <= 15, "{UDP_THREAD_NAME} is longer than 15 bytes");
+    }
+
+    #[tokio::test]
+    async fn udp_receives_on_its_own_thread() {
+        let listen_addr = ListenAddress::Udp("127.0.0.1:0".parse().unwrap());
+        let runtime = ReceiveRuntime::start_for(&listen_addr)
+            .unwrap()
+            .expect("UDP should get a receive thread");
+        let thread_name = runtime
+            .handle()
+            .spawn(async { thread::current().name().map(str::to_string) })
+            .await
+            .unwrap();
+        assert_eq!(thread_name.as_deref(), Some("dsd-recv-udp"));
+    }
+
+    #[test]
+    fn other_listeners_stay_on_the_shared_runtime() {
+        for listen_addr in [
+            ListenAddress::Unixgram("/tmp/dsd.sock".into()),
+            ListenAddress::Unix("/tmp/dsd.sock".into()),
+            ListenAddress::Tcp("127.0.0.1:0".parse().unwrap()),
+        ] {
+            assert!(
+                ReceiveRuntime::start_for(&listen_addr).unwrap().is_none(),
+                "{listen_addr} should not get a receive thread"
+            );
         }
     }
 
