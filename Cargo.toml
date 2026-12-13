@@ -343,7 +343,7 @@ map_entry = "allow"
 mutable_key_type = "allow"
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)', 'cfg(tokio_unstable)'] }
 
 [patch.crates-io]
 # byteorder's `read_f64_into` asserts `align_of::<u64>() <= align_of::<f64>()`, which does not hold on AIX, breaking

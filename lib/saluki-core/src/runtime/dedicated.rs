@@ -56,9 +56,13 @@ impl RuntimeConfiguration {
         if self.worker_threads == 1 {
             tokio::runtime::Builder::new_current_thread().enable_all().build()
         } else {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .enable_alt_timer()
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.enable_all();
+            // The alternative timer is a `tokio_unstable` API. A workspace that depends on Saluki without carrying its
+            // `.cargo/config.toml` builds without that cfg and keeps Tokio's default timer.
+            #[cfg(tokio_unstable)]
+            builder.enable_alt_timer();
+            builder
                 .worker_threads(self.worker_threads)
                 .thread_name_fn(move || {
                     let new_thread_id = thread_id.fetch_add(1, Ordering::SeqCst);
