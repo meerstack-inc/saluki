@@ -35,6 +35,13 @@ const CONTAINERD_PROTO_FILES: &[&str] = &[
 ];
 
 fn main() {
+    // Use the protoc bundled with `protoc-bin-vendored` unless `PROTOC` names one, so the build needs no system protoc.
+    if std::env::var_os("PROTOC").is_none() {
+        if let Ok(protoc) = protoc_bin_vendored::protoc_bin_path() {
+            std::env::set_var("PROTOC", protoc);
+        }
+    }
+
     // Always rerun if the build script itself changes.
     println!("cargo:rerun-if-changed=build.rs");
 

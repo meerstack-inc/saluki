@@ -119,6 +119,7 @@ protobuf = { version = "3.7", default-features = false, features = [
   "with-bytes",
 ] }
 protobuf-codegen = { version = "3.7", default-features = false }
+protoc-bin-vendored = { version = "3.2", default-features = false }
 piecemeal = { version = "0.1", default-features = false }
 piecemeal-build = { version = "0.1", default-features = false }
 libdd-trace-model = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }

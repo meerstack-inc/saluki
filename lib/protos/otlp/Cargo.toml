@@ -15,6 +15,7 @@ tonic = { workspace = true, features = ["codegen"] }
 tonic-prost = { workspace = true }
 
 [build-dependencies]
+protoc-bin-vendored = { workspace = true }
 tonic-prost-build = { workspace = true }
 
 # All our dependencies are used in the generated code, which `cargo-machete` can't see into, so we
