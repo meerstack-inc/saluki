@@ -242,15 +242,15 @@ impl IncrementalEncoder for DatadogLogs {
         let pending_events = self.request_builder.pending_inputs();
 
         let maybe_requests = self.request_builder.flush().await;
-        // Every request of this flush holds the tokens of all its logs: a batch counts as delivered only once all of
-        // them have been delivered.
-        let deliveries = DeliveryTokens::new(mem::take(&mut self.pending_deliveries));
+        // Every request of this flush holds the tokens of all its logs, each in a wrapper of its own that the
+        // forwarder must confirm: a batch counts as delivered only once every request has been delivered.
+        let tokens = mem::take(&mut self.pending_deliveries);
         for maybe_request in maybe_requests {
             match maybe_request {
                 Ok((events, _data_points, _uncompressed_len, request)) => {
                     let mut payload_meta = PayloadMetadata::from_event_count(events);
-                    if !deliveries.is_empty() {
-                        payload_meta.set(deliveries.clone());
+                    if !tokens.is_empty() {
+                        payload_meta.set(DeliveryTokens::new(tokens.clone()));
                     }
                     let http_payload = HttpPayload::new(payload_meta, request);
                     let payload = Payload::Http(http_payload);
@@ -261,7 +261,9 @@ impl IncrementalEncoder for DatadogLogs {
                     dispatched_events += events;
                 }
                 Err(e) => {
-                    deliveries.mark_failed();
+                    for token in &tokens {
+                        token.mark_failed();
+                    }
                     error!(error = %e, "Failed to build Datadog logs payload. Continuing...");
                 }
             }

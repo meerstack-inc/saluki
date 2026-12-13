@@ -113,25 +113,52 @@ impl std::future::Future for DeliveryReceiver {
 
 /// The delivery tokens of the events in one payload, shared by every request built from the same flush.
 ///
-/// Encoders put this into the payload metadata; forwarders keep it with the transaction until the intake has answered,
-/// and mark it failed if the intake rejects the payload for good.
+/// Encoders put this into the payload metadata; forwarders keep it with the transaction until the intake has answered.
+/// Unlike a bare [`DeliveryToken`], a payload is only delivered once a forwarder confirms it with
+/// [`DeliveryTokens::mark_delivered`]: if the last clone is dropped without that, every batch in it is marked failed.
+/// This covers every way a payload can leave the forwarder without reaching the intake: dropped when the retry queue
+/// overflows, moved to disk (its tokens do not survive serialization), purged at shutdown, or lost with a failed task.
 #[derive(Clone, Debug, Default)]
-pub struct DeliveryTokens(Arc<Vec<DeliveryToken>>);
+pub struct DeliveryTokens(Arc<TokensInner>);
+
+#[derive(Debug, Default)]
+struct TokensInner {
+    tokens: Vec<DeliveryToken>,
+    delivered: AtomicBool,
+}
+
+impl Drop for TokensInner {
+    fn drop(&mut self) {
+        if !self.delivered.load(Ordering::Acquire) {
+            for token in &self.tokens {
+                token.mark_failed();
+            }
+        }
+    }
+}
 
 impl DeliveryTokens {
     /// Wraps the tokens of one flush.
     pub fn new(tokens: Vec<DeliveryToken>) -> Self {
-        Self(Arc::new(tokens))
+        Self(Arc::new(TokensInner {
+            tokens,
+            delivered: AtomicBool::new(false),
+        }))
     }
 
     /// Returns `true` if there are no tokens.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.tokens.is_empty()
     }
 
-    /// Marks every batch with events in this payload failed.
+    /// Confirms that the intake accepted this payload.
+    pub fn mark_delivered(&self) {
+        self.0.delivered.store(true, Ordering::Release);
+    }
+
+    /// Marks every batch with events in this payload failed, even if another request confirmed it.
     pub fn mark_failed(&self) {
-        for token in self.0.iter() {
+        for token in &self.0.tokens {
             token.mark_failed();
         }
     }
@@ -157,6 +184,27 @@ mod tests {
         drop(token);
         tokens.mark_failed();
         drop(tokens);
+        assert_eq!(rx.await, DeliveryStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn payload_resolves_delivered_once_confirmed() {
+        let (token, rx) = DeliveryToken::new();
+        let tokens = DeliveryTokens::new(vec![token]);
+        let retry_copy = tokens.clone();
+        tokens.mark_delivered();
+        drop(tokens);
+        drop(retry_copy);
+        assert_eq!(rx.await, DeliveryStatus::Delivered);
+    }
+
+    #[tokio::test]
+    async fn payload_dropped_without_confirmation_resolves_failed() {
+        // A transaction evicted from the retry queue, or purged at shutdown, is dropped without an answer.
+        let (token, rx) = DeliveryToken::new();
+        let tokens = DeliveryTokens::new(vec![token.clone()]);
+        drop(tokens);
+        drop(token);
         assert_eq!(rx.await, DeliveryStatus::Failed);
     }
 

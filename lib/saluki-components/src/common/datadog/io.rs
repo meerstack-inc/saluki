@@ -1300,6 +1300,9 @@ async fn process_http_response(
         );
 
         telemetry.track_successful_transaction(&metadata, body_size, domain);
+        if let Some(deliveries) = &metadata.deliveries {
+            deliveries.mark_delivered();
+        }
     } else {
         telemetry.track_permanently_failed_transaction(&metadata, Some(status), domain);
         if let Some(deliveries) = &metadata.deliveries {
@@ -1595,6 +1598,7 @@ mod tests {
     use rustls::{version::TLS12, RootCertStore, ServerConfig};
     use saluki_common::buf::FrozenChunkedBytesBuffer;
     use saluki_core::{
+        data_model::delivery::{DeliveryStatus, DeliveryToken, DeliveryTokens},
         observability::ComponentMetricsExt as _,
         runtime::{
             state::{DataspaceRegistry, DataspaceUpdate, IdentifierFilter},
@@ -3243,6 +3247,72 @@ mod tests {
         );
         assert_eq!(outcome.answered, 0, "the endpoint should not have answered any request");
         assert_eq!(outcome.persisted.len(), 2, "both transactions should have been persisted");
+    }
+
+    #[tokio::test]
+    async fn delivery_is_confirmed_once_the_intake_accepts_the_payload() {
+        let status = deliver_one_with_tokens(Duration::ZERO, Duration::from_secs(5)).await;
+        assert_eq!(status, DeliveryStatus::Delivered);
+    }
+
+    #[tokio::test]
+    async fn delivery_fails_when_the_payload_leaves_the_forwarder_unanswered() {
+        // The endpoint never answers before `stop_timeout`, so the transaction is moved to disk at shutdown. Its tokens
+        // do not survive serialization, so the source must see the batch as failed, not as delivered.
+        let status = deliver_one_with_tokens(Duration::from_secs(60), Duration::from_secs(1)).await;
+        assert_eq!(status, DeliveryStatus::Failed);
+    }
+
+    /// Sends one transaction carrying a delivery token to an endpoint that answers 200 after `response_delay`, shuts the
+    /// forwarder down, and returns the status the source would see.
+    async fn deliver_one_with_tokens(response_delay: Duration, stop_timeout: Duration) -> DeliveryStatus {
+        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+        let storage_path = temp_dir.path().to_path_buf();
+        let (server_url, _counter, mut requests) =
+            start_recording_http_server_with_delay(vec![StatusCode::OK], response_delay).await;
+        let live = LiveForwarderConfiguration {
+            secrets_in_use: Live::new_fixed(false),
+            ..Default::default()
+        };
+        let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            config.request_timeout_secs = 120;
+            config.stop_wait_for_inflight = false;
+            config.stop_timeout = stop_timeout;
+            config.retry.storage_path = storage_path.clone();
+            config.retry.storage_max_size_bytes = 10 * 1024 * 1024;
+            config.retry.storage_max_disk_ratio = 1.0;
+        })
+        .await;
+
+        let (token, receiver) = DeliveryToken::new();
+        let mut metadata = TxnMetadata::from_event_and_data_point_count(1, 0);
+        metadata.deliveries = Some(DeliveryTokens::new(vec![token]));
+        let body = FrozenChunkedBytesBuffer::from(Bytes::from_static(b"test-payload"));
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("http://placeholder/api/v2/series")
+            .body(body)
+            .expect("request should build");
+        let transaction = Transaction::from_original(metadata, request);
+
+        let supervisor = TestSupervisor::start_with_worker_timeout("test_forwarder", Duration::from_secs(30)).await;
+        supervisor.spawn_worker("forwarder", move |shutdown| async move {
+            let handle = forwarder.spawn();
+            handle.send_transaction(transaction).await.expect("send should succeed");
+            shutdown.await;
+            handle.shutdown();
+        });
+        requests.recv().await.expect("the endpoint should receive the request");
+        if response_delay.is_zero() {
+            // The answer arrives before shutdown, so the receiver resolves while the forwarder still runs.
+            return timeout(Duration::from_secs(10), receiver)
+                .await
+                .expect("delivery should resolve once the intake answered");
+        }
+        let _ = supervisor.shutdown().await;
+        timeout(Duration::from_secs(10), receiver)
+            .await
+            .expect("delivery should resolve once the forwarder stopped")
     }
 
     /// Shuts down a forwarder, with disk persistence enabled and a single request allowed in flight, after sending it
