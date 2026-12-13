@@ -1,0 +1,44 @@
+# Pull request hygiene (code-health rule approved 2026-12-13):
+# an open PR with no activity for 5 days is labelled "stale" and the author is notified;
+# after 2 more days without activity (day 7) it is closed. Closing does not delete the branch.
+# Draft PRs and PRs labelled "keep" are exempt. Issues are not touched.
+name: Stale PRs
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # 09:17 GMT+8
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: stale-prs
+  cancel-in-progress: false
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/stale@1e223db275d687790206a7acac4d1a11bd6fe629 # v10.4.0
+        with:
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 5
+          days-before-pr-close: 2
+          stale-pr-label: stale
+          exempt-pr-labels: keep
+          exempt-draft-pr: true
+          remove-pr-stale-when-updated: true
+          delete-branch: false
+          operations-per-run: 200
+          stale-pr-message: >-
+            This PR has had no activity for 5 days and is marked stale.
+            It will be closed in 2 days unless there is new activity.
+            Add the `keep` label to exempt it.
+            Closing does not delete the branch; the PR can be reopened.
+          close-pr-message: >-
+            Closed after 7 days without activity.
+            The branch is kept; reopen the PR to continue.
