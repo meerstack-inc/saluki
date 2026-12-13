@@ -21,6 +21,10 @@ release. The policy:
 | 1 | `meer/series-interval` | https://github.com/meerstack-inc/saluki/pull/1 | Candidate for upstream |
 | 2 | `meer/events-intake` | https://github.com/meerstack-inc/saluki/pull/2 | Fork only |
 | 3 | `meer/agent-headers` | https://github.com/meerstack-inc/saluki/pull/3 | Fork only (the payload header part is a candidate) |
+| 4 | `meer/meer-release-profile` | https://github.com/meerstack-inc/saluki/pull/5 | Fork only |
+| 5 | `meer/embed` | https://github.com/meerstack-inc/saluki/pull/6 | Fork only |
+| 6 | `meer/series-origin` | https://github.com/meerstack-inc/saluki/pull/7 | Candidate for upstream |
+| 7 | `meer/udp-recv-thread` | https://github.com/meerstack-inc/saluki/pull/8 | Candidate for upstream |
 
 ### 1. DogStatsD series carry the 10 s bucket interval
 
@@ -67,6 +71,67 @@ do not carry it, the same as the Agent.
 Upstream status: fork only for the version headers. Upstream identifies ADP on purpose. The
 `DD-Agent-Payload` part is a candidate for upstream. A runtime setting for the reported version
 (through the schema overlay) is a follow-up.
+
+### 4. The `meer-release` build profile
+
+Why: MeerStack ships ADP in small images and on small hosts. On 1.10.0 aarch64 the
+`optimized-release` binary is 24.0 MB; with `opt-level = "s"` and `strip = true` it is 16.0 MB.
+In the lading key-point runs, CPU and RSS of the `opt-level = "s"` build were within noise of
+`optimized-release`. `opt-level = "z"` with `panic = "abort"` cost 30-40% more CPU and was
+rejected.
+
+Change: a `meer-release` profile that inherits `optimized-release` and sets `opt-level = "s"`
+and `strip = true`, and a `build-adp-meer` Makefile target. Our builds use this profile.
+
+Upstream status: fork only. Upstream's profiles are unchanged.
+
+### 5. Embeddable data plane
+
+The MeerStack dogstatsd binary runs ADP in its own process. `agent-data-plane` is also a library:
+`agent_data_plane::run(args)` is the entry point, and the binary's `main.rs` only sets the
+allocator. `extension::register_topology_extension` lets the embedding binary add its own
+components (MeerAgent's DogStatsD self-telemetry) to the topology after ADP's own, with the
+resolved config and hostname. With no extension registered, behaviour is unchanged.
+
+Upstream status: fork only.
+
+### 6. Agent origin on every series
+
+The Agent writes origin metadata on every series and sketch. Series without other origin
+metadata, including those with a source type name, get product 10 (the Agent) with no category
+or service; ADP now does the same in the V2 and V3 series encoders.
+`MetricOrigin::agent_time_sampler()` marks metrics the Agent samples itself
+(`datadog.dogstatsd.started`). Like DogStatsD series, its counts, gauges and sets get the 10 s
+interval.
+
+Upstream status: candidate for upstream.
+
+### 7. DogStatsD datagrams are received on a dedicated thread
+
+Why: the UDP and Unix datagram receive task shared the main runtime with the decoders, the
+aggregator and the encoders. At 2 vCPUs a long poll elsewhere, such as an aggregator flush, kept
+it from running for 20-85 ms, and the kernel receive buffer overflowed: at 500k values/s over
+UDP, about 1,650 datagrams were dropped in 30 s, while the workers had idle time.
+
+Change: each connectionless stream runs on a current-thread runtime on its own thread, with its
+socket registered there through a duplicated file descriptor. Connection-oriented streams are
+unchanged. The handler stays a child of the listener's supervisor. One receive task per socket
+keeps the per-sender order of datagrams.
+
+Upstream status: candidate for upstream.
+
+## Trial base: 1.10.0
+
+On 2026-12-13 we started a trial rebase onto upstream `main` at
+`b6932b1f5f655eb56b5fe2b6138dbe1986665add` (Cargo version 1.10.0; upstream has no tag for it).
+The base branch is `meer/1.10.0`, the ported patches are on `meer-1.10/<topic>` branches, and
+`meer-1.10/combined` stacks them. The switch happens only if parity and the benchmarks pass.
+Port notes:
+
+- Patch 2 conflicts the most: upstream rewrote the events encoder to send protobuf to
+  `/api/v1/events_batch`. The fork's JSON `/intake/` encoder replaces it as a whole.
+- Patches 1, 3, 4 and 5 had small conflicts (imports, one struct field, Makefile, `main.rs`). The
+  rest applied cleanly.
 
 ## Compatibility differences that need no patch
 
